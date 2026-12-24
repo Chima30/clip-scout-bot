@@ -1,0 +1,27 @@
+{
+  "name": "clip-scout-bot",
+  "version": "1.0.0",
+  "description": "$0/month YouTube & X Clipping Research Bot powered by YouTube RSS, Gemini 2.5 Flash, Supabase, and Telegram",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "resolve": "tsx src/resolveChannels.ts",
+    "scan": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "@supabase/supabase-js": "^2.49.1",
+    "dotenv": "^16.4.7",
+    "fast-xml-parser": "^5.0.0",
+    "youtube-transcript": "^1.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
