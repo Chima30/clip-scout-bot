@@ -13,6 +13,7 @@ export interface AppConfig {
   projectRoot: string;
   channelsFilePath: string;
   localDbFilePath: string;
+  clipsDir: string;
 
   // API credentials (all $0 free tiers)
   geminiApiKey: string;
@@ -23,6 +24,17 @@ export interface AppConfig {
   supabaseKey: string | null;
   apifyToken: string | null;
   apifyXActorId: string;
+
+  // X (Twitter) Free-Tier Posting (OAuth 1.0a)
+  xApiKey: string | null;
+  xApiSecret: string | null;
+  xAccessToken: string | null;
+  xAccessSecret: string | null;
+
+  // Crisp 1080p Clipper settings
+  ytDlpCookiesBrowser: string | null;
+  ytDlpCookiesFile: string | null;
+  maxClipDurationSeconds: number;
 
   // Scout filtering & free-tier rate-limit controls
   minViews: number;
@@ -76,6 +88,7 @@ export function loadConfig(): AppConfig {
     projectRoot: PROJECT_ROOT,
     channelsFilePath: path.join(PROJECT_ROOT, "channels.json"),
     localDbFilePath: path.join(PROJECT_ROOT, "processed.json"),
+    clipsDir: path.join(PROJECT_ROOT, "clips"),
 
     geminiApiKey,
     geminiModel: optionalEnv("GEMINI_MODEL") ?? "gemini-3.5-flash-lite",
@@ -85,6 +98,15 @@ export function loadConfig(): AppConfig {
     supabaseKey,
     apifyToken: optionalEnv("APIFY_TOKEN"),
     apifyXActorId: optionalEnv("APIFY_X_ACTOR_ID") ?? "apidojo/tweet-scraper",
+
+    xApiKey: optionalEnv("X_API_KEY"),
+    xApiSecret: optionalEnv("X_API_SECRET"),
+    xAccessToken: optionalEnv("X_ACCESS_TOKEN"),
+    xAccessSecret: optionalEnv("X_ACCESS_SECRET"),
+
+    ytDlpCookiesBrowser: optionalEnv("YT_DLP_COOKIES_BROWSER"),
+    ytDlpCookiesFile: optionalEnv("YT_DLP_COOKIES_FILE"),
+    maxClipDurationSeconds: parsePositiveInt(process.env["MAX_CLIP_DURATION_SECONDS"], 140),
 
     minViews: parseNonNegativeInt(process.env["MIN_VIEWS"], 10_000),
     maxVideoAgeHours: parsePositiveInt(process.env["MAX_VIDEO_AGE_HOURS"], 48),

@@ -3,5 +3,7 @@ node_modules/
 .env.local
 dist/
 processed.json
+clips/
+cookies.txt
 *.log
 .DS_Store

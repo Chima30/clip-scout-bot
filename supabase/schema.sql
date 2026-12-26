@@ -19,8 +19,17 @@ create table if not exists public.clip_leads (
   viral_score     integer not null check (viral_score >= 1 and viral_score <= 10),
   key_quote       text not null,
   x_caption_draft text not null,
+  status          text not null default 'pending' check (status in ('pending', 'posted', 'skipped')),
+  x_post_url      text,
   created_at      timestamptz not null default now()
 );
+
+-- Safe migration if clip_leads was already created earlier:
+alter table public.clip_leads
+  add column if not exists status text not null default 'pending';
+
+alter table public.clip_leads
+  add column if not exists x_post_url text;
 
 -- Indexes for fast deduplication, recent feed queries, and leaderboard sorting
 create index if not exists idx_processed_videos_processed_at

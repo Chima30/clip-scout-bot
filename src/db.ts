@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import type { AppConfig } from "./config.js";
 
+export type ClipLeadStatus = "pending" | "posted" | "skipped";
+
 export interface ProcessedVideoRecord {
   video_id: string;
   channel_name: string;
@@ -20,17 +22,31 @@ export interface ClipLeadRecord {
   x_caption_draft: string;
 }
 
+export interface SavedClipLead extends ClipLeadRecord {
+  id: number;
+  status: ClipLeadStatus;
+  x_post_url: string | null;
+  created_at?: string;
+}
+
 export interface DatabaseClient {
   readonly mode: "supabase" | "local";
   getProcessedVideoIds(videoIds: readonly string[]): Promise<Set<string>>;
   markVideoProcessed(record: ProcessedVideoRecord): Promise<void>;
   markVideosProcessed(records: readonly ProcessedVideoRecord[]): Promise<void>;
-  saveClipLeads(leads: readonly ClipLeadRecord[]): Promise<void>;
+  saveClipLeads(leads: readonly ClipLeadRecord[]): Promise<SavedClipLead[]>;
+  getClipLeadById(id: number): Promise<SavedClipLead | null>;
+  updateClipLeadStatus(
+    id: number,
+    status: ClipLeadStatus,
+    xPostUrl?: string | null,
+  ): Promise<void>;
+  updateClipLeadCaption(id: number, newCaption: string): Promise<void>;
 }
 
 interface LocalDbSchema {
   processed_videos: Record<string, Required<ProcessedVideoRecord>>;
-  clip_leads: Array<ClipLeadRecord & { created_at: string }>;
+  clip_leads: SavedClipLead[];
 }
 
 class LocalJsonDatabase implements DatabaseClient {
@@ -50,12 +66,20 @@ class LocalJsonDatabase implements DatabaseClient {
     try {
       const raw = await readFile(this.filePath, "utf-8");
       const parsed = JSON.parse(raw) as Partial<LocalDbSchema>;
+      const rawLeads = Array.isArray(parsed.clip_leads) ? parsed.clip_leads : [];
+      const normalizedLeads: SavedClipLead[] = rawLeads.map((lead, idx) => ({
+        ...lead,
+        id: typeof lead.id === "number" ? lead.id : idx + 1,
+        status: lead.status ?? "pending",
+        x_post_url: lead.x_post_url ?? null,
+      }));
+
       this.cache = {
         processed_videos:
           parsed.processed_videos && typeof parsed.processed_videos === "object"
             ? parsed.processed_videos
             : {},
-        clip_leads: Array.isArray(parsed.clip_leads) ? parsed.clip_leads : [],
+        clip_leads: normalizedLeads,
       };
     } catch {
       console.warn(
@@ -102,16 +126,58 @@ class LocalJsonDatabase implements DatabaseClient {
     await this.persist();
   }
 
-  async saveClipLeads(leads: readonly ClipLeadRecord[]): Promise<void> {
-    if (leads.length === 0) return;
+  async saveClipLeads(leads: readonly ClipLeadRecord[]): Promise<SavedClipLead[]> {
+    if (leads.length === 0) return [];
     const data = await this.load();
     const now = new Date().toISOString();
+    let nextId =
+      data.clip_leads.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+
+    const saved: SavedClipLead[] = [];
     for (const lead of leads) {
-      data.clip_leads.push({
+      const entry: SavedClipLead = {
         ...lead,
+        id: nextId++,
+        status: "pending",
+        x_post_url: null,
         created_at: now,
-      });
+      };
+      data.clip_leads.push(entry);
+      saved.push(entry);
     }
+    await this.persist();
+    return saved;
+  }
+
+  async getClipLeadById(id: number): Promise<SavedClipLead | null> {
+    // Re-read from disk so listener sees new leads saved by scheduled scans
+    this.cache = null;
+    const data = await this.load();
+    return data.clip_leads.find((lead) => lead.id === id) ?? null;
+  }
+
+  async updateClipLeadStatus(
+    id: number,
+    status: ClipLeadStatus,
+    xPostUrl?: string | null,
+  ): Promise<void> {
+    this.cache = null;
+    const data = await this.load();
+    const target = data.clip_leads.find((lead) => lead.id === id);
+    if (!target) return;
+    target.status = status;
+    if (xPostUrl !== undefined) {
+      target.x_post_url = xPostUrl;
+    }
+    await this.persist();
+  }
+
+  async updateClipLeadCaption(id: number, newCaption: string): Promise<void> {
+    this.cache = null;
+    const data = await this.load();
+    const target = data.clip_leads.find((lead) => lead.id === id);
+    if (!target) return;
+    target.x_caption_draft = newCaption;
     await this.persist();
   }
 }
@@ -182,8 +248,8 @@ class SupabaseDatabase implements DatabaseClient {
     }
   }
 
-  async saveClipLeads(leads: readonly ClipLeadRecord[]): Promise<void> {
-    if (leads.length === 0) return;
+  async saveClipLeads(leads: readonly ClipLeadRecord[]): Promise<SavedClipLead[]> {
+    if (leads.length === 0) return [];
 
     const rows = leads.map((lead) => ({
       video_id: lead.video_id,
@@ -195,9 +261,115 @@ class SupabaseDatabase implements DatabaseClient {
       x_caption_draft: lead.x_caption_draft,
     }));
 
-    const { error } = await this.client.from("clip_leads").insert(rows);
+    const { data, error } = await this.client
+      .from("clip_leads")
+      .insert(rows)
+      .select(
+        "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, created_at",
+      );
+
     if (error) {
       throw new Error(`Supabase insert failed (clip_leads): ${error.message}`);
+    }
+
+    return (data ?? []).map((row) => ({
+      id: Number(row.id),
+      video_id: String(row.video_id),
+      title: String(row.title),
+      start_seconds: Number(row.start_seconds),
+      end_seconds: Number(row.end_seconds),
+      viral_score: Number(row.viral_score),
+      key_quote: String(row.key_quote),
+      x_caption_draft: String(row.x_caption_draft),
+      status: "pending",
+      x_post_url: null,
+      created_at: typeof row.created_at === "string" ? row.created_at : undefined,
+    }));
+  }
+
+  async getClipLeadById(id: number): Promise<SavedClipLead | null> {
+    const fullQuery = await this.client
+      .from("clip_leads")
+      .select(
+        "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, status, x_post_url, created_at",
+      )
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!fullQuery.error) {
+      if (!fullQuery.data) return null;
+      const row = fullQuery.data;
+      return {
+        id: Number(row.id),
+        video_id: String(row.video_id),
+        title: String(row.title),
+        start_seconds: Number(row.start_seconds),
+        end_seconds: Number(row.end_seconds),
+        viral_score: Number(row.viral_score),
+        key_quote: String(row.key_quote),
+        x_caption_draft: String(row.x_caption_draft),
+        status: (row.status as ClipLeadStatus) ?? "pending",
+        x_post_url: typeof row.x_post_url === "string" ? row.x_post_url : null,
+        created_at: typeof row.created_at === "string" ? row.created_at : undefined,
+      };
+    }
+
+    // Fallback if status / x_post_url columns haven't been added via schema.sql yet
+    const baseQuery = await this.client
+      .from("clip_leads")
+      .select(
+        "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, created_at",
+      )
+      .eq("id", id)
+      .maybeSingle();
+
+    if (baseQuery.error) {
+      throw new Error(`Supabase query failed (clip_leads): ${baseQuery.error.message}`);
+    }
+    if (!baseQuery.data) return null;
+    const row = baseQuery.data;
+    return {
+      id: Number(row.id),
+      video_id: String(row.video_id),
+      title: String(row.title),
+      start_seconds: Number(row.start_seconds),
+      end_seconds: Number(row.end_seconds),
+      viral_score: Number(row.viral_score),
+      key_quote: String(row.key_quote),
+      x_caption_draft: String(row.x_caption_draft),
+      status: "pending",
+      x_post_url: null,
+      created_at: typeof row.created_at === "string" ? row.created_at : undefined,
+    };
+  }
+
+  async updateClipLeadStatus(
+    id: number,
+    status: ClipLeadStatus,
+    xPostUrl?: string | null,
+  ): Promise<void> {
+    const patch: Record<string, unknown> = { status };
+    if (xPostUrl !== undefined) {
+      patch["x_post_url"] = xPostUrl;
+    }
+
+    const { error } = await this.client.from("clip_leads").update(patch).eq("id", id);
+    if (error) {
+      console.warn(
+        `[db] Could not update clip_leads status (${error.message}). ` +
+          `Run the ALTER TABLE lines at the bottom of supabase/schema.sql to enable status tracking.`,
+      );
+    }
+  }
+
+  async updateClipLeadCaption(id: number, newCaption: string): Promise<void> {
+    const { error } = await this.client
+      .from("clip_leads")
+      .update({ x_caption_draft: newCaption })
+      .eq("id", id);
+
+    if (error) {
+      throw new Error(`Supabase caption update failed (clip_leads): ${error.message}`);
     }
   }
 }

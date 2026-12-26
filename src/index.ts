@@ -213,10 +213,12 @@ async function main(): Promise<void> {
           x_caption_draft: m.x_caption_draft,
         }));
 
-        await db.saveClipLeads(leadRecords);
+        const savedLeads = await db.saveClipLeads(leadRecords);
         totalQualifyingLeads += qualifying.length;
 
-        for (const moment of qualifying) {
+        for (let idx = 0; idx < qualifying.length; idx++) {
+          const moment = qualifying[idx]!;
+          const leadId = savedLeads[idx]?.id;
           let xRadarReport = null;
           if (config.apifyToken) {
             const query = buildXRadarQuery(video.channelName, video.title, moment.title);
@@ -224,11 +226,12 @@ async function main(): Promise<void> {
             xRadarReport = await checkTopicSaturationOnX(config, query);
           }
 
-          const sent = await sendTelegramLeadAlert(config, video, moment, xRadarReport);
+          const sent = await sendTelegramLeadAlert(config, video, moment, xRadarReport, leadId);
           if (sent) {
             alertsSent++;
             console.log(
-              `  -> Telegram alert sent: [${moment.viral_score}/10] ${moment.title}`,
+              `  -> Telegram alert sent: [${moment.viral_score}/10] ${moment.title}` +
+                (leadId ? ` (Lead #${leadId})` : ""),
             );
           }
           await sleep(350);

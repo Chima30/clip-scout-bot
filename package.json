@@ -7,6 +7,8 @@
   "scripts": {
     "resolve": "tsx src/resolveChannels.ts",
     "scan": "tsx src/index.ts",
+    "clip": "tsx src/clipper.ts",
+    "listener": "tsx src/telegramListener.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -14,6 +16,7 @@
     "@supabase/supabase-js": "^2.49.1",
     "dotenv": "^16.4.7",
     "fast-xml-parser": "^5.0.0",
+    "twitter-api-v2": "^1.31.0",
     "youtube-transcript": "^1.2.1"
   },
   "devDependencies": {
