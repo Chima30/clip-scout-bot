@@ -20,10 +20,12 @@ export interface ClipLeadRecord {
   viral_score: number;
   key_quote: string;
   x_caption_draft: string;
+  first_reply_credit?: string | null;
 }
 
 export interface SavedClipLead extends ClipLeadRecord {
   id: number;
+  first_reply_credit: string | null;
   status: ClipLeadStatus;
   x_post_url: string | null;
   created_at?: string;
@@ -70,6 +72,8 @@ class LocalJsonDatabase implements DatabaseClient {
       const normalizedLeads: SavedClipLead[] = rawLeads.map((lead, idx) => ({
         ...lead,
         id: typeof lead.id === "number" ? lead.id : idx + 1,
+        first_reply_credit:
+          typeof lead.first_reply_credit === "string" ? lead.first_reply_credit : null,
         status: lead.status ?? "pending",
         x_post_url: lead.x_post_url ?? null,
       }));
@@ -138,6 +142,7 @@ class LocalJsonDatabase implements DatabaseClient {
       const entry: SavedClipLead = {
         ...lead,
         id: nextId++,
+        first_reply_credit: lead.first_reply_credit ?? null,
         status: "pending",
         x_post_url: null,
         created_at: now,
@@ -251,7 +256,44 @@ class SupabaseDatabase implements DatabaseClient {
   async saveClipLeads(leads: readonly ClipLeadRecord[]): Promise<SavedClipLead[]> {
     if (leads.length === 0) return [];
 
-    const rows = leads.map((lead) => ({
+    const rowsWithCredit = leads.map((lead) => ({
+      video_id: lead.video_id,
+      title: lead.title,
+      start_seconds: lead.start_seconds,
+      end_seconds: lead.end_seconds,
+      viral_score: lead.viral_score,
+      key_quote: lead.key_quote,
+      x_caption_draft: lead.x_caption_draft,
+      first_reply_credit: lead.first_reply_credit ?? null,
+    }));
+
+    const fullInsert = await this.client
+      .from("clip_leads")
+      .insert(rowsWithCredit)
+      .select(
+        "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, first_reply_credit, created_at",
+      );
+
+    if (!fullInsert.error) {
+      return (fullInsert.data ?? []).map((row) => ({
+        id: Number(row.id),
+        video_id: String(row.video_id),
+        title: String(row.title),
+        start_seconds: Number(row.start_seconds),
+        end_seconds: Number(row.end_seconds),
+        viral_score: Number(row.viral_score),
+        key_quote: String(row.key_quote),
+        x_caption_draft: String(row.x_caption_draft),
+        first_reply_credit:
+          typeof row.first_reply_credit === "string" ? row.first_reply_credit : null,
+        status: "pending",
+        x_post_url: null,
+        created_at: typeof row.created_at === "string" ? row.created_at : undefined,
+      }));
+    }
+
+    // Fallback if first_reply_credit column hasn't been added in Supabase yet
+    const baseRows = leads.map((lead) => ({
       video_id: lead.video_id,
       title: lead.title,
       start_seconds: lead.start_seconds,
@@ -263,7 +305,7 @@ class SupabaseDatabase implements DatabaseClient {
 
     const { data, error } = await this.client
       .from("clip_leads")
-      .insert(rows)
+      .insert(baseRows)
       .select(
         "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, created_at",
       );
@@ -272,7 +314,7 @@ class SupabaseDatabase implements DatabaseClient {
       throw new Error(`Supabase insert failed (clip_leads): ${error.message}`);
     }
 
-    return (data ?? []).map((row) => ({
+    return (data ?? []).map((row, idx) => ({
       id: Number(row.id),
       video_id: String(row.video_id),
       title: String(row.title),
@@ -281,6 +323,7 @@ class SupabaseDatabase implements DatabaseClient {
       viral_score: Number(row.viral_score),
       key_quote: String(row.key_quote),
       x_caption_draft: String(row.x_caption_draft),
+      first_reply_credit: leads[idx]?.first_reply_credit ?? null,
       status: "pending",
       x_post_url: null,
       created_at: typeof row.created_at === "string" ? row.created_at : undefined,
@@ -291,7 +334,7 @@ class SupabaseDatabase implements DatabaseClient {
     const fullQuery = await this.client
       .from("clip_leads")
       .select(
-        "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, status, x_post_url, created_at",
+        "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, first_reply_credit, status, x_post_url, created_at",
       )
       .eq("id", id)
       .maybeSingle();
@@ -308,13 +351,15 @@ class SupabaseDatabase implements DatabaseClient {
         viral_score: Number(row.viral_score),
         key_quote: String(row.key_quote),
         x_caption_draft: String(row.x_caption_draft),
+        first_reply_credit:
+          typeof row.first_reply_credit === "string" ? row.first_reply_credit : null,
         status: (row.status as ClipLeadStatus) ?? "pending",
         x_post_url: typeof row.x_post_url === "string" ? row.x_post_url : null,
         created_at: typeof row.created_at === "string" ? row.created_at : undefined,
       };
     }
 
-    // Fallback if status / x_post_url columns haven't been added via schema.sql yet
+    // Fallback if optional columns haven't been added via schema.sql yet
     const baseQuery = await this.client
       .from("clip_leads")
       .select(
@@ -337,6 +382,7 @@ class SupabaseDatabase implements DatabaseClient {
       viral_score: Number(row.viral_score),
       key_quote: String(row.key_quote),
       x_caption_draft: String(row.x_caption_draft),
+      first_reply_credit: null,
       status: "pending",
       x_post_url: null,
       created_at: typeof row.created_at === "string" ? row.created_at : undefined,

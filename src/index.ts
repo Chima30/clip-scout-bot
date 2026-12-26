@@ -1,5 +1,6 @@
 import { ViralMomentAnalyzer } from "./analyzer.js";
 import { loadChannels, loadConfig } from "./config.js";
+import { buildRotatedReplyCredit } from "./credits.js";
 import { createDatabase, type ClipLeadRecord } from "./db.js";
 import { sendTelegramLeadAlert } from "./notify.js";
 import { buildXRadarQuery, checkTopicSaturationOnX } from "./xRadar.js";
@@ -203,7 +204,17 @@ async function main(): Promise<void> {
       );
 
       if (qualifying.length > 0) {
-        const leadRecords: ClipLeadRecord[] = qualifying.map((m) => ({
+        const replyCredits = qualifying.map((m) =>
+          buildRotatedReplyCredit({
+            channelHandle: video.channelHandle,
+            channelName: video.channelName,
+            videoDescription: transcriptResult.description,
+            guestName: m.guest_name,
+            isSingleSpeaker: m.is_single_speaker,
+          }).replyText,
+        );
+
+        const leadRecords: ClipLeadRecord[] = qualifying.map((m, idx) => ({
           video_id: video.videoId,
           title: m.title,
           start_seconds: m.start_seconds,
@@ -211,6 +222,7 @@ async function main(): Promise<void> {
           viral_score: m.viral_score,
           key_quote: m.key_quote,
           x_caption_draft: m.x_caption_draft,
+          first_reply_credit: replyCredits[idx] ?? null,
         }));
 
         const savedLeads = await db.saveClipLeads(leadRecords);
@@ -219,6 +231,7 @@ async function main(): Promise<void> {
         for (let idx = 0; idx < qualifying.length; idx++) {
           const moment = qualifying[idx]!;
           const leadId = savedLeads[idx]?.id;
+          const firstReplyCredit = replyCredits[idx] ?? null;
           let xRadarReport = null;
           if (config.apifyToken) {
             const query = buildXRadarQuery(video.channelName, video.title, moment.title);
@@ -226,7 +239,14 @@ async function main(): Promise<void> {
             xRadarReport = await checkTopicSaturationOnX(config, query);
           }
 
-          const sent = await sendTelegramLeadAlert(config, video, moment, xRadarReport, leadId);
+          const sent = await sendTelegramLeadAlert(
+            config,
+            video,
+            moment,
+            xRadarReport,
+            leadId,
+            firstReplyCredit,
+          );
           if (sent) {
             alertsSent++;
             console.log(

@@ -20,6 +20,7 @@ export type TranscriptFetchResult =
       formattedTranscript: string;
       estimatedDurationSeconds: number;
       segmentCount: number;
+      description: string;
     }
   | {
       status: "too_short";
@@ -86,6 +87,7 @@ interface InnertubePlayerResponse {
   };
   videoDetails?: {
     lengthSeconds?: string;
+    shortDescription?: string;
   };
   captions?: {
     playerCaptionsTracklistRenderer?: {
@@ -617,7 +619,7 @@ async function fetchViaInnertubeAndroid(
   videoId: string,
   minDurationSeconds: number,
 ): Promise<
-  | { kind: "ok"; segments: TranscriptSegment[]; durationSeconds: number }
+  | { kind: "ok"; segments: TranscriptSegment[]; durationSeconds: number; description: string }
   | { kind: "too_short"; durationSeconds: number; reason: string }
   | { kind: "no_transcript"; reason: string }
   | { kind: "rate_limited"; reason: string }
@@ -714,7 +716,12 @@ async function fetchViaInnertubeAndroid(
         ? exactLength
         : Math.round(last.startSeconds + last.durationSeconds);
 
-    return { kind: "ok", segments, durationSeconds: estimatedDuration };
+    return {
+      kind: "ok",
+      segments,
+      durationSeconds: estimatedDuration,
+      description: player.videoDetails?.shortDescription ?? "",
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { kind: classifyTranscriptError(error), reason };
@@ -727,6 +734,7 @@ function formatTranscriptResult(
   segments: readonly TranscriptSegment[],
   estimatedDurationSeconds: number,
   minDurationSeconds: number,
+  description = "",
 ): TranscriptFetchResult {
   if (estimatedDurationSeconds < minDurationSeconds) {
     return {
@@ -761,6 +769,7 @@ function formatTranscriptResult(
     formattedTranscript: lines.join("\n"),
     estimatedDurationSeconds,
     segmentCount: lines.length,
+    description,
   };
 }
 
@@ -786,6 +795,7 @@ export async function fetchTimestampedTranscript(
       innertube.segments,
       innertube.durationSeconds,
       minDurationSeconds,
+      innertube.description,
     );
   }
   if (innertube.kind === "too_short") {

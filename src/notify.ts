@@ -7,7 +7,7 @@ import type { XRadarReport } from "./xRadar.js";
 import { formatTimestampMMSS, type VideoCandidate } from "./youtube.js";
 
 const TELEGRAM_TIMEOUT_MS = 15_000;
-const TELEGRAM_VIDEO_TIMEOUT_MS = 90_000;
+const TELEGRAM_VIDEO_TIMEOUT_MS = 300_000;
 const TELEGRAM_MAX_LENGTH = 4096;
 
 export interface InlineKeyboardButton {
@@ -69,6 +69,7 @@ function formatTelegramMarkdownV2(
   moment: ViralMoment,
   xRadar: XRadarReport | null,
   leadId?: number,
+  firstReplyCredit?: string | null,
 ): string {
   const startLabel = formatTimestampMMSS(moment.start_seconds);
   const endLabel = formatTimestampMMSS(moment.end_seconds);
@@ -91,9 +92,17 @@ function formatTelegramMarkdownV2(
     `*Key Quote:*`,
     `_"${escapeMarkdownV2(truncateText(moment.key_quote, 500))}"_`,
     "",
-    `*Draft X Caption:*`,
+    `*Main Post \\(Clean — No Credits/Links\\):*`,
     escapeMarkdownV2(truncateText(moment.x_caption_draft, 1400)),
   ];
+
+  if (firstReplyCredit) {
+    lines.push(
+      "",
+      `*First Reply Credit \\(Post 15\\-45s Later\\):*`,
+      `\`${escapeMarkdownV2(firstReplyCredit)}\``,
+    );
+  }
 
   if (xRadar) {
     lines.push(
@@ -115,6 +124,7 @@ function formatPlainTextFallback(
   moment: ViralMoment,
   xRadar: XRadarReport | null,
   leadId?: number,
+  firstReplyCredit?: string | null,
 ): string {
   const startLabel = formatTimestampMMSS(moment.start_seconds);
   const endLabel = formatTimestampMMSS(moment.end_seconds);
@@ -136,9 +146,13 @@ function formatPlainTextFallback(
     `Key Quote:`,
     `"${moment.key_quote}"`,
     "",
-    `Draft X Caption:`,
+    `Main Post (Clean — No Credits/Links):`,
     moment.x_caption_draft,
   ];
+
+  if (firstReplyCredit) {
+    parts.push("", `First Reply Credit (Post 15-45s Later):`, firstReplyCredit);
+  }
 
   if (xRadar) {
     parts.push("", `X Radar [${xRadar.saturation}]: ${xRadar.summary}`);
@@ -211,8 +225,15 @@ export async function sendTelegramLeadAlert(
   moment: ViralMoment,
   xRadar: XRadarReport | null = null,
   leadId?: number,
+  firstReplyCredit?: string | null,
 ): Promise<boolean> {
-  const plainMessage = formatPlainTextFallback(video, moment, xRadar, leadId);
+  const plainMessage = formatPlainTextFallback(
+    video,
+    moment,
+    xRadar,
+    leadId,
+    firstReplyCredit,
+  );
 
   if (!config.telegramBotToken || !config.telegramChatId) {
     console.log("\n================= [TELEGRAM DRY RUN] =================");
@@ -222,7 +243,13 @@ export async function sendTelegramLeadAlert(
   }
 
   const replyMarkup = buildLeadKeyboard(config, leadId);
-  const markdownMessage = formatTelegramMarkdownV2(video, moment, xRadar, leadId);
+  const markdownMessage = formatTelegramMarkdownV2(
+    video,
+    moment,
+    xRadar,
+    leadId,
+    firstReplyCredit,
+  );
   const firstTry = await postTelegramMessage(
     config.telegramBotToken,
     config.telegramChatId,

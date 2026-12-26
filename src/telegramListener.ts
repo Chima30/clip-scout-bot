@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { clipYouTubeVideo } from "./clipper.js";
 import { loadConfig, type AppConfig } from "./config.js";
+import { sanitizeMainPostCaption } from "./credits.js";
 import { createDatabase, type DatabaseClient } from "./db.js";
 import {
   answerTelegramCallback,
@@ -121,17 +122,30 @@ async function handleClipAndOptionalPost(
         lines.push(`Note: ${clip.cookieFallbackNote}`);
       }
       await sendTelegramText(config, lines.join("\n"));
+
+      // Send clean main post + first reply credit as separate 1-tap copy messages
+      const cleanCaption = sanitizeMainPostCaption(lead.x_caption_draft);
+      if (cleanCaption) {
+        await sendTelegramText(config, cleanCaption);
+      }
+      if (lead.first_reply_credit) {
+        await sendTelegramText(config, lead.first_reply_credit);
+      }
       return;
     }
 
     await sendTelegramText(
       config,
-      `📤 Uploading ${sizeMb} MB ${qualityTag} clip to X for Lead #${leadId}...`,
+      `📤 Uploading ${sizeMb} MB ${qualityTag} clip to X for Lead #${leadId}...` +
+        (lead.first_reply_credit
+          ? `\n(Credit reply will post automatically 15-45s after the main tweet.)`
+          : ""),
     );
 
     const posted = await postVideoToX(config, {
       videoPath: clip.filePath,
       caption: lead.x_caption_draft,
+      firstReplyCredit: lead.first_reply_credit,
     });
 
     await db.updateClipLeadStatus(lead.id, "posted", posted.tweetUrl);
@@ -142,9 +156,13 @@ async function handleClipAndOptionalPost(
       });
     }
 
+    const replySummary = posted.replyTweetId
+      ? `\nFirst reply credit posted after ${posted.replyDelaySeconds}s:\n${posted.replyText}`
+      : "";
+
     await sendTelegramText(
       config,
-      `🚀 Posted Lead #${lead.id} to X!\n${posted.tweetUrl}\n\nClip: ${sizeMb} MB | ${clip.durationSeconds}s | ${qualityTag}`,
+      `🚀 Posted Lead #${lead.id} to X!\n${posted.tweetUrl}\n\nClip: ${sizeMb} MB | ${clip.durationSeconds}s | ${qualityTag}${replySummary}`,
     );
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

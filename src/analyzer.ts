@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import type { AppConfig } from "./config.js";
+import { sanitizeMainPostCaption } from "./credits.js";
 import type { VideoCandidate } from "./youtube.js";
 
 export interface ViralMoment {
@@ -10,6 +11,8 @@ export interface ViralMoment {
   why_it_works: string;
   key_quote: string;
   x_caption_draft: string;
+  guest_name: string;
+  is_single_speaker: boolean;
 }
 
 const VIRAL_MOMENTS_SCHEMA: Schema = {
@@ -47,7 +50,17 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
       x_caption_draft: {
         type: Type.STRING,
         description:
-          "A punchy, verbatim quote-driven long-form editorial X caption. Human-sounding, zero generic AI fluff, zero hashtags.",
+          "A punchy, verbatim quote-driven long-form editorial X caption for the main video post. Human-sounding, zero generic AI fluff, NO source credits, NO @mentions, NO YouTube links/URLs, NO hashtags.",
+      },
+      guest_name: {
+        type: Type.STRING,
+        description:
+          "Plain full name of the featured guest in this clip (e.g. 'DeSean Jackson'), or empty string '' if this is a solo host/monologue with no guest. Never guess @handles.",
+      },
+      is_single_speaker: {
+        type: Type.BOOLEAN,
+        description:
+          "True if this clip is a solo monologue or single host speaking with no separate guest.",
       },
     },
     required: [
@@ -58,6 +71,8 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
       "why_it_works",
       "key_quote",
       "x_caption_draft",
+      "guest_name",
+      "is_single_speaker",
     ],
   },
 };
@@ -79,24 +94,18 @@ STRICT RULES:
 3. Ideal clip length is 45 to 120 seconds (never under 25s or over 180s). Start right on the question or setup, end cleanly right after the punchline or payoff.
 4. "title" must be a tight, punchy hook (10 words max).
 5. "key_quote" must be verbatim from the transcript (only fix obvious auto-caption punctuation/capitalization).
-6. "x_caption_draft" must read like a top human X editorial/clipping account:
+6. "x_caption_draft" is ONLY for the clean main native-video post and must read like a top human X editorial/clipping account:
    - Open with sharp context (who is speaking and the stakes) in 1-2 crisp lines.
    - Anchor the caption around verbatim quotes from the moment.
    - Use clean line breaks for readability.
-   - NO hashtags (#).
+   - NEVER include source credits (no "via ...", "ft:", "credit:"), NO @mentions, NO YouTube links or URLs, NO hashtags (#).
    - NO generic AI fluff ("In this eye-opening clip...", "Wait until the end...", "Here is why this matters...", "A masterclass in...").
-   - NO emoji spam.`;
+   - NO emoji spam.
+7. "guest_name": plain full name of the main guest featured in the clip (empty string "" if solo monologue/host-only). NEVER invent or guess social media @handles.
+8. "is_single_speaker": true if it is a solo monologue or single-speaker segment with no guest, otherwise false.`;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function sanitizeCaption(caption: string): string {
-  // Strip any accidental trailing or inline hashtags
-  return caption
-    .replace(/(^|\s)#[A-Za-z0-9_]+/g, "")
-    .replace(/[ \t]+\n/g, "\n")
-    .trim();
 }
 
 function validateAndNormalizeMoments(
@@ -138,6 +147,9 @@ function validateAndNormalizeMoments(
 
     const viralScore = Math.min(10, Math.max(1, Math.round(scoreRaw)));
 
+    const guestName = typeof candidate.guest_name === "string" ? candidate.guest_name.trim() : "";
+    const isSingleSpeaker = Boolean(candidate.is_single_speaker);
+
     valid.push({
       title,
       start_seconds: startSeconds,
@@ -145,7 +157,9 @@ function validateAndNormalizeMoments(
       viral_score: viralScore,
       why_it_works: whyItWorks || "High-engagement clip potential on X.",
       key_quote: keyQuote,
-      x_caption_draft: sanitizeCaption(captionRaw),
+      x_caption_draft: sanitizeMainPostCaption(captionRaw),
+      guest_name: guestName,
+      is_single_speaker: isSingleSpeaker,
     });
   }
 
