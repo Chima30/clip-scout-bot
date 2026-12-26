@@ -133,77 +133,89 @@ async function fetchChannelRss(
   cutoffTimeMs: number,
 ): Promise<VideoCandidate[]> {
   const rssUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channel.channelId)}`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), RSS_FETCH_TIMEOUT_MS);
+  const maxAttempts = 3;
 
-  try {
-    const response = await fetch(rssUrl, {
-      method: "GET",
-      signal: controller.signal,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-      },
-    });
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), RSS_FETCH_TIMEOUT_MS);
 
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
+    try {
+      const response = await fetch(rssUrl, {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          Accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+        },
+      });
 
-    const xml = await response.text();
-    const parsed = xmlParser.parse(xml) as RawAtomFeed;
-    const feed = parsed.feed;
-    if (!feed?.entry) return [];
-
-    const entries = Array.isArray(feed.entry) ? feed.entry : [feed.entry];
-    const videos: VideoCandidate[] = [];
-
-    for (const entry of entries) {
-      const videoId = entry["yt:videoId"]?.trim();
-      const title = entry.title?.trim();
-      const publishedRaw = entry.published?.trim();
-      if (!videoId || !title || !publishedRaw) continue;
-
-      const publishedAt = new Date(publishedRaw);
-      if (Number.isNaN(publishedAt.getTime()) || publishedAt.getTime() < cutoffTimeMs) {
+      if ((response.status === 503 || response.status === 429) && attempt < maxAttempts) {
+        clearTimeout(timeout);
+        await sleep(attempt * 1_200);
         continue;
       }
 
-      const rawViews = entry["media:group"]?.["media:community"]?.["media:statistics"]?.["@_views"];
-      const views = Number.parseInt(String(rawViews ?? "0"), 10);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
 
-      const links = Array.isArray(entry.link)
-        ? entry.link
-        : entry.link
-          ? [entry.link]
-          : [];
-      const alternateHref =
-        links.find((l) => l["@_rel"] === "alternate")?.["@_href"] ??
-        links[0]?.["@_href"] ??
-        `https://www.youtube.com/watch?v=${videoId}`;
+      const xml = await response.text();
+      const parsed = xmlParser.parse(xml) as RawAtomFeed;
+      const feed = parsed.feed;
+      if (!feed?.entry) return [];
 
-      const isShortUrl = /\/shorts\//i.test(alternateHref);
-      const channelName =
-        entry.author?.name?.trim() || feed.title?.trim() || channel.handle;
+      const entries = Array.isArray(feed.entry) ? feed.entry : [feed.entry];
+      const videos: VideoCandidate[] = [];
 
-      videos.push({
-        videoId,
-        channelId: entry["yt:channelId"]?.trim() || channel.channelId,
-        channelHandle: channel.handle,
-        channelName,
-        title: decodeHtmlEntities(title),
-        publishedAt,
-        views: Number.isFinite(views) ? views : 0,
-        url: `https://www.youtube.com/watch?v=${videoId}`,
-        isShortUrl,
-      });
+      for (const entry of entries) {
+        const videoId = entry["yt:videoId"]?.trim();
+        const title = entry.title?.trim();
+        const publishedRaw = entry.published?.trim();
+        if (!videoId || !title || !publishedRaw) continue;
+
+        const publishedAt = new Date(publishedRaw);
+        if (Number.isNaN(publishedAt.getTime()) || publishedAt.getTime() < cutoffTimeMs) {
+          continue;
+        }
+
+        const rawViews = entry["media:group"]?.["media:community"]?.["media:statistics"]?.["@_views"];
+        const views = Number.parseInt(String(rawViews ?? "0"), 10);
+
+        const links = Array.isArray(entry.link)
+          ? entry.link
+          : entry.link
+            ? [entry.link]
+            : [];
+        const alternateHref =
+          links.find((l) => l["@_rel"] === "alternate")?.["@_href"] ??
+          links[0]?.["@_href"] ??
+          `https://www.youtube.com/watch?v=${videoId}`;
+
+        const isShortUrl = /\/shorts\//i.test(alternateHref);
+        const channelName =
+          entry.author?.name?.trim() || feed.title?.trim() || channel.handle;
+
+        videos.push({
+          videoId,
+          channelId: entry["yt:channelId"]?.trim() || channel.channelId,
+          channelHandle: channel.handle,
+          channelName,
+          title: decodeHtmlEntities(title),
+          publishedAt,
+          views: Number.isFinite(views) ? views : 0,
+          url: `https://www.youtube.com/watch?v=${videoId}`,
+          isShortUrl,
+        });
+      }
+
+      return videos;
+    } finally {
+      clearTimeout(timeout);
     }
-
-    return videos;
-  } finally {
-    clearTimeout(timeout);
   }
+
+  return [];
 }
 
 export async function fetchRecentChannelVideos(
@@ -237,7 +249,7 @@ export async function fetchRecentChannelVideos(
     });
 
     if (i + batchSize < channels.length) {
-      await sleep(150);
+      await sleep(400);
     }
   }
 

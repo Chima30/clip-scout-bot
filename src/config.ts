@@ -91,7 +91,7 @@ export function loadConfig(): AppConfig {
     minVideoDurationSeconds: parsePositiveInt(process.env["MIN_VIDEO_DURATION_SECONDS"], 180),
     maxVideosPerRun: parsePositiveInt(process.env["MAX_VIDEOS_PER_RUN"], 15),
     minViralScore: parsePositiveInt(process.env["MIN_VIRAL_SCORE"], 7),
-    rssConcurrency: parsePositiveInt(process.env["RSS_CONCURRENCY"], 5),
+    rssConcurrency: parsePositiveInt(process.env["RSS_CONCURRENCY"], 3),
     geminiDelayMs: parseNonNegativeInt(process.env["GEMINI_DELAY_MS"], 4_500),
 
     xRadarKeywords: customKeywords?.length
