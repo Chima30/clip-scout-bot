@@ -102,8 +102,10 @@ async function main(): Promise<void> {
   let skippedTooShort = 0;
   let rateLimitedCount = 0;
   let consecutiveRateLimits = 0;
+  let consecutiveNoTranscript = 0;
   let totalQualifyingLeads = 0;
   let alertsSent = 0;
+  const noTranscriptBuffer: Array<{ video_id: string; channel_name: string; title: string }> = [];
 
   for (let i = 0; i < batchToProcess.length; i++) {
     const video = batchToProcess[i]!;
@@ -123,19 +125,31 @@ async function main(): Promise<void> {
 
     if (transcriptResult.status === "no_transcript") {
       skippedNoTranscript++;
+      consecutiveNoTranscript++;
       consecutiveRateLimits = 0;
       console.log(`  -> Skipping (no transcript): ${transcriptResult.reason}`);
-      await db.markVideoProcessed({
+      noTranscriptBuffer.push({
         video_id: video.videoId,
         channel_name: video.channelName,
         title: video.title,
       });
+
+      // Cloud-IP protection: if 5 high-view videos in a row return no captions with
+      // zero successful fetches, YouTube is likely stripping captions for this IP.
+      if (analyzedCount === 0 && consecutiveNoTranscript >= 5) {
+        console.warn(
+          "[youtube] 5 consecutive videos returned no captions with 0 successes (likely cloud IP caption block). " +
+            "Stopping early WITHOUT marking them processed so a local scan can process them.",
+        );
+        break;
+      }
       continue;
     }
 
     if (transcriptResult.status === "too_short") {
       skippedTooShort++;
       consecutiveRateLimits = 0;
+      consecutiveNoTranscript = 0;
       console.log(`  -> Skipping (short video): ${transcriptResult.reason}`);
       await db.markVideoProcessed({
         video_id: video.videoId,
@@ -163,6 +177,7 @@ async function main(): Promise<void> {
     }
 
     consecutiveRateLimits = 0;
+    consecutiveNoTranscript = 0;
     console.log(
       `  -> Transcript fetched (${transcriptResult.segmentCount} segments, ~${Math.round(transcriptResult.estimatedDurationSeconds / 60)}m). Analyzing with ${config.geminiModel}...`,
     );
@@ -228,6 +243,16 @@ async function main(): Promise<void> {
     if (i < batchToProcess.length - 1 && config.geminiDelayMs > 0) {
       await sleep(config.geminiDelayMs);
     }
+  }
+
+  // Only permanently mark no-transcript videos if at least 1 transcript succeeded in this run
+  // (prevents a YouTube cloud-IP block from poisoning processed_videos).
+  if (noTranscriptBuffer.length > 0 && analyzedCount > 0) {
+    await db.markVideosProcessed(noTranscriptBuffer);
+  } else if (noTranscriptBuffer.length > 0) {
+    console.warn(
+      `[scout] Left ${noTranscriptBuffer.length} no-transcript video(s) unmarked because 0 videos succeeded this run.`,
+    );
   }
 
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);

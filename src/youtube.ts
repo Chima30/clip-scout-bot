@@ -257,8 +257,13 @@ export async function fetchRecentChannelVideos(
 
 function classifyTranscriptError(error: unknown): "no_transcript" | "rate_limited" {
   const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const name = (error instanceof Error ? error.name : "").toLowerCase();
 
   if (
+    name.includes("abort") ||
+    name.includes("timeout") ||
+    message.includes("abort") ||
+    message.includes("timeout") ||
     message.includes("too many requests") ||
     message.includes("429") ||
     message.includes("captcha") ||
@@ -410,10 +415,16 @@ async function fetchViaInnertubeAndroid(
     const status = player.playabilityStatus?.status;
     if (status && status !== "OK") {
       const reason = player.playabilityStatus?.reason ?? status;
-      if (reason.toLowerCase().includes("sign in") || reason.toLowerCase().includes("bot")) {
-        return { kind: "rate_limited", reason: `YouTube bot/auth gate: ${reason}` };
+      const lowerReason = reason.toLowerCase();
+      if (
+        status === "LOGIN_REQUIRED" ||
+        lowerReason.includes("sign in") ||
+        lowerReason.includes("bot") ||
+        lowerReason.includes("confirm")
+      ) {
+        return { kind: "rate_limited", reason: `YouTube bot/auth gate (${status}): ${reason}` };
       }
-      return { kind: "no_transcript", reason: `Video not playable (${reason})` };
+      return { kind: "no_transcript", reason: `Video not playable (${status}: ${reason})` };
     }
 
     const exactLength = Number.parseInt(player.videoDetails?.lengthSeconds ?? "", 10);
