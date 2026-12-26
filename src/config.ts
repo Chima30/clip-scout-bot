@@ -109,9 +109,9 @@ export function loadConfig(): AppConfig {
     maxClipDurationSeconds: parsePositiveInt(process.env["MAX_CLIP_DURATION_SECONDS"], 140),
 
     minViews: parseNonNegativeInt(process.env["MIN_VIEWS"], 10_000),
-    maxVideoAgeHours: parsePositiveInt(process.env["MAX_VIDEO_AGE_HOURS"], 48),
+    maxVideoAgeHours: parsePositiveInt(process.env["MAX_VIDEO_AGE_HOURS"], 168),
     minVideoDurationSeconds: parsePositiveInt(process.env["MIN_VIDEO_DURATION_SECONDS"], 180),
-    maxVideosPerRun: parsePositiveInt(process.env["MAX_VIDEOS_PER_RUN"], 15),
+    maxVideosPerRun: parsePositiveInt(process.env["MAX_VIDEOS_PER_RUN"], 10),
     minViralScore: parsePositiveInt(process.env["MIN_VIRAL_SCORE"], 7),
     rssConcurrency: parsePositiveInt(process.env["RSS_CONCURRENCY"], 3),
     geminiDelayMs: parseNonNegativeInt(process.env["GEMINI_DELAY_MS"], 4_500),

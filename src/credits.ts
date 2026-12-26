@@ -90,6 +90,8 @@ export const SAVED_SHOW_X_HANDLES: Readonly<Record<string, string>> = {
   // Sports & Athlete Interviews
   clubshayshay: "ClubShayShay",
   newheightshow: "newheightshow",
+  pardonmytakepodcast: "PardonMyTake",
+  theboardroom: "boardroom",
   thepivot: "thepivot",
   club520podcast: "Club520Podcast",
   podcastp: "PodcastPShow",

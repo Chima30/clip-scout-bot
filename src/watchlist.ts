@@ -87,9 +87,11 @@ export const WATCHLIST_HANDLES: readonly string[] = [
   "@TuckerCarlson",
   "@TheWeeklyShowWithJonStewart",
 
-  // 6. Sports & Athlete Interviews (10)
+  // 6. Sports & Athlete Interviews (12)
   "@ClubShayShay",
   "@newheightshow",
+  "@PardonMyTakePodcast",
+  "@TheBoardroom",
   "@thepivot",
   "@Club520Podcast",
   "@podcastp",

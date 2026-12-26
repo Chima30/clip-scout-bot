@@ -9,6 +9,7 @@ export interface ViralMoment {
   end_seconds: number;
   viral_score: number;
   why_it_works: string;
+  moment_to_cut: string;
   key_quote: string;
   x_caption_draft: string;
   guest_name: string;
@@ -18,13 +19,13 @@ export interface ViralMoment {
 const VIRAL_MOMENTS_SCHEMA: Schema = {
   type: Type.ARRAY,
   description:
-    "Top 1 to 3 viral, clip-worthy moments from the transcript, or an empty array if the video is boring/mid.",
+    "Top 1 to 2 strongest clip-worthy moments (45-110s ideal) from the transcript, or an empty array [] if the video is a recap/highlight, generic, or mid.",
   items: {
     type: Type.OBJECT,
     properties: {
       title: {
         type: Type.STRING,
-        description: "Short punchy hook (max 10 words).",
+        description: "Short punchy hook naming the guest/subject (max 10 words).",
       },
       start_seconds: {
         type: Type.INTEGER,
@@ -33,7 +34,7 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
       end_seconds: {
         type: Type.INTEGER,
         description:
-          "Exact integer end timestamp in seconds. Ideal clip duration is 45 to 120 seconds.",
+          "Exact integer end timestamp in seconds. Ideal clip duration is 45 to 110 seconds (never over 140s).",
       },
       viral_score: {
         type: Type.INTEGER,
@@ -41,21 +42,27 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
       },
       why_it_works: {
         type: Type.STRING,
-        description: "1 to 2 sentences explaining why X users will quote-tweet, argue, or share this.",
+        description: "One crisp sentence explaining why this moment could clip well on X.",
+      },
+      moment_to_cut: {
+        type: Type.STRING,
+        description:
+          "Clear 1-line cue describing where the cut starts and stops (e.g. 'Starts when X asks about the $3M salary; stops right after Y admits he lived paycheck to paycheck').",
       },
       key_quote: {
         type: Type.STRING,
-        description: "A verbatim standout quote lifted directly from the transcript.",
+        description:
+          "A verbatim standout quote lifted directly from the title, description, or transcript. NEVER invent a quote; return '' if none.",
       },
       x_caption_draft: {
         type: Type.STRING,
         description:
-          "A punchy, verbatim quote-driven long-form editorial X caption for the main video post. Human-sounding, zero generic AI fluff, NO source credits, NO @mentions, NO YouTube links/URLs, NO hashtags.",
+          "Clean main-post X caption: name the person, tease the payoff, put ONE OR TWO WORDS IN CAPITALS, only quote lines verbatim from title/description/transcript. NO source credits, NO @mentions, NO URLs, NO hashtags.",
       },
       guest_name: {
         type: Type.STRING,
         description:
-          "Plain full name of the featured guest in this clip (e.g. 'DeSean Jackson'), or empty string '' if this is a solo host/monologue with no guest. Never guess @handles.",
+          "Plain full name of the featured guest confirmed by the title/description/transcript (or '' if missing or solo monologue). Never guess guests or @handles.",
       },
       is_single_speaker: {
         type: Type.BOOLEAN,
@@ -69,6 +76,7 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
       "end_seconds",
       "viral_score",
       "why_it_works",
+      "moment_to_cut",
       "key_quote",
       "x_caption_draft",
       "guest_name",
@@ -77,32 +85,37 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
   },
 };
 
-const SYSTEM_INSTRUCTION = `You are an elite viral video clipper and editorial producer for X (Twitter).
-Your job is to scan timestamped YouTube interview, podcast, and talk-show transcripts and pinpoint ONLY genuinely clip-worthy moments that can spark massive organic engagement on X.
+const SYSTEM_INSTRUCTION = `You are an elite viral clip scout and editorial producer for an X (Twitter) clip account.
+Your job is to inspect recent YouTube podcast and interview videos and pinpoint ONLY moments likely to produce high views and replies/quote-tweets on X.
 
-WHAT MAKES A 7-10/10 X CLIP:
-- Rare, raw, or vulnerable confessions
-- Razor-sharp humor, comedic timing, or instant-classic banter
-- Contrarian takes or bold predictions that divide the timeline
-- Heated debates, pushback, or tense confrontations
-- Shocking behind-the-scenes industry stories or name-drops
-- Unusually crisp, quotable life or career advice
+WHAT TO PICK (FAVOR WELL-KNOWN ATHLETES, MUSICIANS, ACTORS, OR PUBLIC FIGURES + ONE OF THESE):
+- Money: salary, taxes, spending, being broke, expensive purchases, loans, contracts.
+- Conflict or confrontation: calling someone out, roasting a person, a viral argument, a sideline or media clash.
+- Fanbases, rivals, or tribal takes people will fiercely argue about.
+- Personal reveal: family, relationships, fame, regret, or a surprising true story.
+- A blunt, punchy quote that can be pasted directly into the caption.
 
-STRICT RULES:
-1. Return the top 1 to 3 strongest moments. If the episode is boring, overly promotional, generic, or mid, return an empty JSON array: []. Do NOT force weak clips.
-2. Timestamps in the transcript are formatted as [MM:SS] where MM is total minutes. Convert accurately to exact integer seconds (MM * 60 + SS).
-3. Ideal clip length is 45 to 120 seconds (never under 25s or over 180s). Start right on the question or setup, end cleanly right after the punchline or payoff.
-4. "title" must be a tight, punchy hook (10 words max).
-5. "key_quote" must be verbatim from the transcript (only fix obvious auto-caption punctuation/capitalization).
-6. "x_caption_draft" is ONLY for the clean main native-video post and must read like a top human X editorial/clipping account:
-   - Open with sharp context (who is speaking and the stakes) in 1-2 crisp lines.
-   - Anchor the caption around verbatim quotes from the moment.
-   - Use clean line breaks for readability.
-   - NEVER include source credits (no "via ...", "ft:", "credit:"), NO @mentions, NO YouTube links or URLs, NO hashtags (#).
-   - NO generic AI fluff ("In this eye-opening clip...", "Wait until the end...", "Here is why this matters...", "A masterclass in...").
-   - NO emoji spam.
-7. "guest_name": plain full name of the main guest featured in the clip (empty string "" if solo monologue/host-only). NEVER invent or guess social media @handles.
-8. "is_single_speaker": true if it is a solo monologue or single-speaker segment with no guest, otherwise false.`;
+STRICT SKIP RULES (RETURN [] IF ANY APPLY):
+- Game recaps, highlights, injury news, box scores, or insider trade updates.
+- Generic or boring promotional chatter with no named person and no money, conflict, fanbase, or personal reveal hook.
+- Do NOT force weak clips. Return [] if nothing genuinely qualifies.
+
+CLIP LENGTH & TIMESTAMPS:
+- Transcript timestamps are formatted [MM:SS] where MM is total minutes. Convert accurately to integer seconds (MM * 60 + SS).
+- Ideal cut length: 45 to 110 seconds (HARD MAX: 140 seconds). Tight 45–110s cuts outperform longer clips on X.
+- Start right on the setup/question and end cleanly right after the punchline/payoff.
+
+CAPTION & ANTI-HALLUCINATION RULES:
+1. "x_caption_draft" is ONLY for the clean main native-video post:
+   - Name the person and tease the payoff in the opening line.
+   - Put ONE OR TWO WORDS IN ALL CAPS for punch (e.g., STILL, ROASTS, NOTHING, SCARED, PAYCHECK TO PAYCHECK) — do not shout whole sentences.
+   - ONLY put a line in quotation marks if that exact line appears in the title, description, or transcript (clean only obvious auto-caption punctuation).
+   - Use short, skimmable lines.
+   - NEVER put source credits ("via...", "ft:", "credit:"), @mentions, YouTube links/URLs, or #hashtags in the main post.
+   - NEVER use generic AI fluff ("Wait until the end...", "In this eye-opening clip...", "A masterclass in...").
+2. "why_it_works": exactly ONE crisp sentence explaining why X will engage with this clip.
+3. "moment_to_cut": one crisp sentence stating the exact start and stop cues.
+4. ZERO HALLUCINATION: NEVER invent quotes, view counts, dates, or guest names. If a guest name is not confirmed in the title, description, or transcript, set guest_name to "".`;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,11 +136,13 @@ function validateAndNormalizeMoments(
     const title = typeof candidate.title === "string" ? candidate.title.trim() : "";
     const whyItWorks =
       typeof candidate.why_it_works === "string" ? candidate.why_it_works.trim() : "";
+    const momentToCut =
+      typeof candidate.moment_to_cut === "string" ? candidate.moment_to_cut.trim() : "";
     const keyQuote = typeof candidate.key_quote === "string" ? candidate.key_quote.trim() : "";
     const captionRaw =
       typeof candidate.x_caption_draft === "string" ? candidate.x_caption_draft.trim() : "";
 
-    if (!title || !keyQuote || !captionRaw) continue;
+    if (!title || !captionRaw) continue;
 
     const startRaw = Number(candidate.start_seconds);
     const endRaw = Number(candidate.end_seconds);
@@ -138,15 +153,18 @@ function validateAndNormalizeMoments(
     }
 
     const startSeconds = Math.max(0, Math.round(startRaw));
-    const upperBound = maxDurationSeconds > 0 ? maxDurationSeconds + 15 : startSeconds + 180;
+    const upperBound = maxDurationSeconds > 0 ? maxDurationSeconds + 10 : startSeconds + 135;
     let endSeconds = Math.min(upperBound, Math.round(endRaw));
 
     if (endSeconds <= startSeconds) {
-      endSeconds = startSeconds + 60;
+      endSeconds = Math.min(upperBound, startSeconds + 75);
+    }
+    // Enforce <= 140s hard cap so clips always stay tight for X
+    if (endSeconds - startSeconds > 140) {
+      endSeconds = startSeconds + 110;
     }
 
     const viralScore = Math.min(10, Math.max(1, Math.round(scoreRaw)));
-
     const guestName = typeof candidate.guest_name === "string" ? candidate.guest_name.trim() : "";
     const isSingleSpeaker = Boolean(candidate.is_single_speaker);
 
@@ -156,6 +174,7 @@ function validateAndNormalizeMoments(
       end_seconds: endSeconds,
       viral_score: viralScore,
       why_it_works: whyItWorks || "High-engagement clip potential on X.",
+      moment_to_cut: momentToCut || "Cut cleanly around the timestamp window.",
       key_quote: keyQuote,
       x_caption_draft: sanitizeMainPostCaption(captionRaw),
       guest_name: guestName,
@@ -163,7 +182,7 @@ function validateAndNormalizeMoments(
     });
   }
 
-  return valid.sort((a, b) => b.viral_score - a.viral_score).slice(0, 3);
+  return valid.sort((a, b) => b.viral_score - a.viral_score).slice(0, 2);
 }
 
 function parseJsonResponse(text: string): unknown {
@@ -194,13 +213,22 @@ export class ViralMomentAnalyzer {
     video: VideoCandidate,
     formattedTranscript: string,
     estimatedDurationSeconds: number,
+    videoDescription = "",
   ): Promise<ViralMoment[]> {
+    const publishedInfo = video.publishedAtExact
+      ? video.publishedAt.toISOString()
+      : `${video.publishedLabel ?? "unknown"} (exact timestamp missing)`;
+    const viewsInfo = video.views > 0 ? video.views.toLocaleString("en-US") : "missing";
+    const descSnippet = videoDescription.trim().slice(0, 1200);
+
     const userPrompt = [
       `Channel: ${video.channelName} (${video.channelHandle})`,
       `Video Title: ${video.title}`,
-      `Views: ${video.views.toLocaleString("en-US")}`,
-      `Published: ${video.publishedAt.toISOString()}`,
-      `Estimated Length: ${Math.floor(estimatedDurationSeconds / 60)}m ${estimatedDurationSeconds % 60}s`,
+      `URL: ${video.url}`,
+      `Views: ${viewsInfo}`,
+      `Published: ${publishedInfo}`,
+      `Video Length: ${Math.floor(estimatedDurationSeconds / 60)}m ${estimatedDurationSeconds % 60}s`,
+      descSnippet ? `Video Description (excerpt):\n${descSnippet}` : "Video Description: missing",
       "",
       "TIMESTAMPED TRANSCRIPT:",
       formattedTranscript,
@@ -216,7 +244,7 @@ export class ViralMomentAnalyzer {
           contents: userPrompt,
           config: {
             systemInstruction: SYSTEM_INSTRUCTION,
-            temperature: 0.35,
+            temperature: 0.3,
             responseMimeType: "application/json",
             responseSchema: VIRAL_MOMENTS_SCHEMA,
           },

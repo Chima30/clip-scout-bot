@@ -3,6 +3,7 @@ import { loadChannels, loadConfig } from "./config.js";
 import { buildRotatedReplyCredit } from "./credits.js";
 import { createDatabase, type ClipLeadRecord } from "./db.js";
 import { sendTelegramLeadAlert } from "./notify.js";
+import { filterAndRankCandidates } from "./ranker.js";
 import { buildXRadarQuery, checkTopicSaturationOnX } from "./xRadar.js";
 import { fetchRecentChannelVideos, fetchTimestampedTranscript } from "./youtube.js";
 
@@ -56,7 +57,7 @@ async function main(): Promise<void> {
 
   const shortsToMark = [];
   let skippedLowViews = 0;
-  const momentumCandidates = [];
+  const viewQualifiedVideos = [];
 
   for (const video of unprocessedVideos) {
     if (video.isShortUrl) {
@@ -74,7 +75,7 @@ async function main(): Promise<void> {
       continue;
     }
 
-    momentumCandidates.push(video);
+    viewQualifiedVideos.push(video);
   }
 
   if (shortsToMark.length > 0) {
@@ -82,23 +83,31 @@ async function main(): Promise<void> {
   }
   const skippedShorts = shortsToMark.length;
 
-  // Prioritize highest-momentum uploads first before capping at MAX_VIDEOS_PER_RUN
-  momentumCandidates.sort((a, b) => b.views - a.views);
-  const batchToProcess = momentumCandidates.slice(0, config.maxVideosPerRun);
+  // Apply 7-day recency cap, recap/highlight/generic-long skip rules, and 5-factor velocity ranking
+  const rankReport = filterAndRankCandidates(viewQualifiedVideos, {
+    maxVideoAgeHours: config.maxVideoAgeHours,
+    minDurationSeconds: config.minVideoDurationSeconds,
+  });
+
+  const maxPerRun = Math.min(config.maxVideosPerRun, 10);
+  const batchToProcess = rankReport.qualified.slice(0, maxPerRun);
 
   console.log(
     `[filter] Already processed: ${processedIds.size} | Shorts marked skipped: ${skippedShorts} | ` +
       `Below ${config.minViews.toLocaleString("en-US")} views: ${skippedLowViews} | ` +
-      `Queued for analysis: ${batchToProcess.length}/${momentumCandidates.length}`,
+      `Skipped recaps/news: ${rankReport.skippedRecapOrNews} | ` +
+      `Skipped generic/long: ${rankReport.skippedGenericOrLong} | ` +
+      `Qualified: ${rankReport.qualified.length} -> Top ${batchToProcess.length} queued`,
   );
 
   if (batchToProcess.length === 0) {
-    console.log("[scout] No new high-momentum videos to analyze. Done.");
+    console.log("[scout] Found 0 qualifying videos this run. Done.");
     return;
   }
 
   // 5. Fetch transcripts, analyze with Gemini, store leads, and alert on Telegram
   let analyzedCount = 0;
+  let qualifyingVideosWithLeads = 0;
   let skippedNoTranscript = 0;
   let skippedTooShort = 0;
   let rateLimitedCount = 0;
@@ -109,10 +118,12 @@ async function main(): Promise<void> {
   const noTranscriptBuffer: Array<{ video_id: string; channel_name: string; title: string }> = [];
 
   for (let i = 0; i < batchToProcess.length; i++) {
-    const video = batchToProcess[i]!;
+    const ranked = batchToProcess[i]!;
+    const video = ranked.video;
     const progress = `[${i + 1}/${batchToProcess.length}]`;
+    const themeTags = ranked.matchedThemes.length > 0 ? ranked.matchedThemes.join(",") : "guest";
     console.log(
-      `\n${progress} ${video.channelName} — "${video.title}" (${video.views.toLocaleString("en-US")} views)`,
+      `\n${progress} [score=${ranked.score} | ${Math.round(ranked.viewsPerHour).toLocaleString("en-US")}/hr | ${themeTags}] ${video.channelName} — "${video.title}" (${video.views.toLocaleString("en-US")} views)`,
     );
 
     const transcriptResult = await fetchTimestampedTranscript(
@@ -183,11 +194,29 @@ async function main(): Promise<void> {
       `  -> Transcript fetched (${transcriptResult.segmentCount} segments, ~${Math.round(transcriptResult.estimatedDurationSeconds / 60)}m). Analyzing with ${config.geminiModel}...`,
     );
 
+    // Also enforce the >20 min full-episode skip rule once exact duration is known from YouTube
+    if (
+      transcriptResult.estimatedDurationSeconds > 20 * 60 &&
+      ranked.matchedThemes.length === 0
+    ) {
+      skippedTooShort++;
+      console.log(
+        `  -> Skipping (>20m full episode without clear hook: ${Math.round(transcriptResult.estimatedDurationSeconds / 60)}m).`,
+      );
+      await db.markVideoProcessed({
+        video_id: video.videoId,
+        channel_name: video.channelName,
+        title: video.title,
+      });
+      continue;
+    }
+
     try {
       const moments = await analyzer.analyzeVideo(
         video,
         transcriptResult.formattedTranscript,
         transcriptResult.estimatedDurationSeconds,
+        transcriptResult.description,
       );
       analyzedCount++;
 
@@ -199,6 +228,9 @@ async function main(): Promise<void> {
       });
 
       const qualifying = moments.filter((m) => m.viral_score >= config.minViralScore);
+      if (qualifying.length > 0) {
+        qualifyingVideosWithLeads++;
+      }
       console.log(
         `  -> Gemini found ${moments.length} moment(s), ${qualifying.length} qualifying (score >= ${config.minViralScore}).`,
       );
@@ -281,11 +313,11 @@ async function main(): Promise<void> {
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log("\n=== Scan Summary ===");
   console.log(`Storage mode:          ${db.mode}`);
-  console.log(`Videos analyzed:       ${analyzedCount}`);
+  console.log(`Qualifying videos:     ${qualifyingVideosWithLeads}/${maxPerRun} (analyzed ${analyzedCount})`);
   console.log(`Skipped (no captions): ${skippedNoTranscript}`);
-  console.log(`Skipped (<3 min):      ${skippedTooShort}`);
+  console.log(`Skipped (<3m / >20m):  ${skippedTooShort}`);
   console.log(`Rate-limited:          ${rateLimitedCount}`);
-  console.log(`Qualifying leads:      ${totalQualifyingLeads}`);
+  console.log(`Qualifying clip leads: ${totalQualifyingLeads}`);
   console.log(`Telegram alerts sent:  ${alertsSent}`);
   console.log(`Elapsed time:          ${elapsedSec}s`);
 }

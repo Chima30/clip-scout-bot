@@ -64,6 +64,23 @@ function buildLeadKeyboard(
   };
 }
 
+function formatPublishedDisplay(video: VideoCandidate): string {
+  if (video.publishedAtExact) {
+    return video.publishedAt.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  }
+  if (video.publishedLabel) {
+    return `${video.publishedLabel} (exact time missing)`;
+  }
+  return "Missing";
+}
+
+function formatViewsDisplay(video: VideoCandidate): string {
+  if (!video.views || video.views <= 0) return "Missing";
+  const ageHours = Math.max(1, (Date.now() - video.publishedAt.getTime()) / (60 * 60 * 1000));
+  const vph = Math.round(video.views / ageHours);
+  return `${video.views.toLocaleString("en-US")} (~${vph.toLocaleString("en-US")}/hr)`;
+}
+
 function formatTelegramMarkdownV2(
   video: VideoCandidate,
   moment: ViralMoment,
@@ -80,21 +97,25 @@ function formatTelegramMarkdownV2(
   const lines: string[] = [
     `*CLIP LEAD${leadBadge} \\[${moment.viral_score}/10\\]* — *${escapeMarkdownV2(moment.title)}*`,
     "",
+    `*Title:* ${escapeMarkdownV2(truncateText(video.title, 150))}`,
     `*Channel:* ${escapeMarkdownV2(video.channelName)} \\(${escapeMarkdownV2(video.channelHandle)}\\)`,
-    `*Video:* ${escapeMarkdownV2(truncateText(video.title, 140))}`,
-    `*Views:* ${escapeMarkdownV2(video.views.toLocaleString("en-US"))}`,
-    `*Clip Window:* \`${escapeMarkdownV2(`${startLabel} - ${endLabel}`)}\` \\(${durationSeconds}s\\)`,
-    `*Direct Jump:* [${escapeMarkdownV2(timestampLink)}](${escapeMarkdownV2Url(timestampLink)})`,
+    `*Published:* ${escapeMarkdownV2(formatPublishedDisplay(video))}`,
+    `*Views:* ${escapeMarkdownV2(formatViewsDisplay(video))}`,
+    `*URL:* [${escapeMarkdownV2(timestampLink)}](${escapeMarkdownV2Url(timestampLink)})`,
     "",
-    `*Why It Works:*`,
-    escapeMarkdownV2(moment.why_it_works),
-    "",
-    `*Key Quote:*`,
-    `_"${escapeMarkdownV2(truncateText(moment.key_quote, 500))}"_`,
+    `*Why It Clips Well:* ${escapeMarkdownV2(moment.why_it_works)}`,
+    `*Moment to Cut:* \`${escapeMarkdownV2(`${startLabel} - ${endLabel}`)}\` \\(${durationSeconds}s\\) — ${escapeMarkdownV2(moment.moment_to_cut)}`,
+  ];
+
+  if (moment.key_quote) {
+    lines.push("", `*Verbatim Quote:*`, `_"${escapeMarkdownV2(truncateText(moment.key_quote, 500))}"_`);
+  }
+
+  lines.push(
     "",
     `*Main Post \\(Clean — No Credits/Links\\):*`,
     escapeMarkdownV2(truncateText(moment.x_caption_draft, 1400)),
-  ];
+  );
 
   if (firstReplyCredit) {
     lines.push(
@@ -128,27 +149,28 @@ function formatPlainTextFallback(
 ): string {
   const startLabel = formatTimestampMMSS(moment.start_seconds);
   const endLabel = formatTimestampMMSS(moment.end_seconds);
+  const durationSeconds = Math.max(1, moment.end_seconds - moment.start_seconds);
   const timestampLink = `https://youtu.be/${video.videoId}?t=${moment.start_seconds}`;
   const leadBadge = leadId ? ` #${leadId}` : "";
 
   const parts = [
     `CLIP LEAD${leadBadge} [${moment.viral_score}/10] — ${moment.title}`,
     "",
+    `Title: ${video.title}`,
     `Channel: ${video.channelName} (${video.channelHandle})`,
-    `Video: ${video.title}`,
-    `Views: ${video.views.toLocaleString("en-US")}`,
-    `Clip Window: ${startLabel} - ${endLabel}`,
-    `Direct Jump: ${timestampLink}`,
+    `Published: ${formatPublishedDisplay(video)}`,
+    `Views: ${formatViewsDisplay(video)}`,
+    `URL: ${timestampLink}`,
     "",
-    `Why It Works:`,
-    moment.why_it_works,
-    "",
-    `Key Quote:`,
-    `"${moment.key_quote}"`,
-    "",
-    `Main Post (Clean — No Credits/Links):`,
-    moment.x_caption_draft,
+    `Why It Clips Well: ${moment.why_it_works}`,
+    `Moment to Cut: ${startLabel} - ${endLabel} (${durationSeconds}s) — ${moment.moment_to_cut}`,
   ];
+
+  if (moment.key_quote) {
+    parts.push("", `Verbatim Quote:`, `"${moment.key_quote}"`);
+  }
+
+  parts.push("", `Main Post (Clean — No Credits/Links):`, moment.x_caption_draft);
 
   if (firstReplyCredit) {
     parts.push("", `First Reply Credit (Post 15-45s Later):`, firstReplyCredit);

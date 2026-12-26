@@ -9,7 +9,10 @@ export interface VideoCandidate {
   channelName: string;
   title: string;
   publishedAt: Date;
+  publishedAtExact: boolean;
+  publishedLabel?: string;
   views: number;
+  durationSeconds?: number;
   url: string;
   isShortUrl: boolean;
 }
@@ -130,6 +133,22 @@ export function formatTimestampMMSS(totalSeconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+function parseDurationTextToSeconds(text: string | undefined): number | undefined {
+  if (!text) return undefined;
+  const parts = text
+    .trim()
+    .split(":")
+    .map((p) => Number.parseInt(p, 10));
+  if (parts.some((n) => !Number.isFinite(n))) return undefined;
+  if (parts.length === 2) {
+    return parts[0]! * 60 + parts[1]!;
+  }
+  if (parts.length === 3) {
+    return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+  }
+  return undefined;
+}
+
 function parseCompactViewCount(text: string): number {
   const cleaned = text.replace(/,/g, "").trim();
   const match = cleaned.match(/([\d.]+)\s*([KMB])?\b/i);
@@ -194,9 +213,23 @@ interface InnertubeBrowseResponse {
                       title?: { runs?: Array<{ text?: string }>; simpleText?: string };
                       viewCountText?: { simpleText?: string; runs?: Array<{ text?: string }> };
                       publishedTimeText?: { simpleText?: string };
+                      lengthText?: { simpleText?: string };
                     };
                     lockupViewModel?: {
                       contentId?: string;
+                      contentImage?: {
+                        thumbnailViewModel?: {
+                          overlays?: Array<{
+                            thumbnailBottomOverlayViewModel?: {
+                              badges?: Array<{
+                                thumbnailBadgeViewModel?: {
+                                  text?: string;
+                                };
+                              }>;
+                            };
+                          }>;
+                        };
+                      };
                       metadata?: {
                         lockupMetadataViewModel?: {
                           title?: { content?: string };
@@ -284,12 +317,26 @@ async function fetchChannelVideosViaInnertube(
       let title: string | undefined;
       let viewsText = "";
       let publishedText = "";
+      let durationText: string | undefined;
 
       if (content.lockupViewModel) {
         const vm = content.lockupViewModel;
         videoId = vm.contentId?.trim();
         const meta = vm.metadata?.lockupMetadataViewModel;
         title = meta?.title?.content?.trim();
+
+        const overlays = vm.contentImage?.thumbnailViewModel?.overlays ?? [];
+        for (const overlay of overlays) {
+          const badges = overlay.thumbnailBottomOverlayViewModel?.badges ?? [];
+          for (const badge of badges) {
+            const candidateDur = badge.thumbnailBadgeViewModel?.text?.trim();
+            if (candidateDur && /^\d+:\d{2}(?::\d{2})?$/.test(candidateDur)) {
+              durationText = candidateDur;
+              break;
+            }
+          }
+          if (durationText) break;
+        }
 
         const parts =
           meta?.metadata?.contentMetadataViewModel?.metadataRows?.flatMap(
@@ -313,12 +360,13 @@ async function fetchChannelVideosViaInnertube(
           vr.viewCountText?.runs?.map((r) => r.text ?? "").join("") ??
           "";
         publishedText = vr.publishedTimeText?.simpleText ?? "";
+        durationText = vr.lengthText?.simpleText?.trim();
       }
 
       if (!videoId || !title || !publishedText) continue;
 
       const publishedAt = parseRelativePublishedDate(publishedText, nowMs);
-      // Allow a 60s margin so exact "2 days ago" on a 48h window isn't missed by a millisecond
+      // Allow a 60s margin so exact boundary dates aren't missed by a millisecond
       if (!publishedAt || publishedAt.getTime() < cutoffTimeMs - 60_000) {
         continue;
       }
@@ -330,7 +378,10 @@ async function fetchChannelVideosViaInnertube(
         channelName,
         title: decodeHtmlEntities(title),
         publishedAt,
+        publishedAtExact: false,
+        publishedLabel: publishedText,
         views: parseCompactViewCount(viewsText),
+        durationSeconds: parseDurationTextToSeconds(durationText),
         url: `https://www.youtube.com/watch?v=${videoId}`,
         isShortUrl: false,
       });
@@ -420,6 +471,7 @@ async function fetchChannelRss(
         channelName,
         title: decodeHtmlEntities(title),
         publishedAt,
+        publishedAtExact: true,
         views: Number.isFinite(views) ? views : 0,
         url: `https://www.youtube.com/watch?v=${videoId}`,
         isShortUrl,
