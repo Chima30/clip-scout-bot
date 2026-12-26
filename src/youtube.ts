@@ -128,94 +128,314 @@ export function formatTimestampMMSS(totalSeconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-async function fetchChannelRss(
+function parseCompactViewCount(text: string): number {
+  const cleaned = text.replace(/,/g, "").trim();
+  const match = cleaned.match(/([\d.]+)\s*([KMB])?\b/i);
+  if (!match?.[1]) return 0;
+
+  const base = Number.parseFloat(match[1]);
+  if (!Number.isFinite(base)) return 0;
+
+  const suffix = match[2]?.toUpperCase();
+  if (suffix === "K") return Math.round(base * 1_000);
+  if (suffix === "M") return Math.round(base * 1_000_000);
+  if (suffix === "B") return Math.round(base * 1_000_000_000);
+  return Math.round(base);
+}
+
+function parseRelativePublishedDate(text: string, nowMs: number): Date | null {
+  const lower = text.toLowerCase().trim();
+  if (!lower) return null;
+  if (lower.includes("just now") || lower.includes("second")) {
+    return new Date(nowMs);
+  }
+
+  const match = lower.match(/(\d+)\s*(minute|hour|day|week|month|year)s?\s*ago/);
+  if (!match?.[1] || !match[2]) return null;
+
+  const amount = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(amount)) return null;
+
+  const unit = match[2];
+  const unitMs: Record<string, number> = {
+    minute: 60 * 1_000,
+    hour: 60 * 60 * 1_000,
+    day: 24 * 60 * 60 * 1_000,
+    week: 7 * 24 * 60 * 60 * 1_000,
+    month: 30 * 24 * 60 * 60 * 1_000,
+    year: 365 * 24 * 60 * 60 * 1_000,
+  };
+
+  const offsetMs = amount * (unitMs[unit] ?? 0);
+  return new Date(nowMs - offsetMs);
+}
+
+interface InnertubeBrowseResponse {
+  metadata?: {
+    channelMetadataRenderer?: {
+      title?: string;
+    };
+  };
+  contents?: {
+    twoColumnBrowseResultsRenderer?: {
+      tabs?: Array<{
+        tabRenderer?: {
+          title?: string;
+          selected?: boolean;
+          content?: {
+            richGridRenderer?: {
+              contents?: Array<{
+                richItemRenderer?: {
+                  content?: {
+                    videoRenderer?: {
+                      videoId?: string;
+                      title?: { runs?: Array<{ text?: string }>; simpleText?: string };
+                      viewCountText?: { simpleText?: string; runs?: Array<{ text?: string }> };
+                      publishedTimeText?: { simpleText?: string };
+                    };
+                    lockupViewModel?: {
+                      contentId?: string;
+                      metadata?: {
+                        lockupMetadataViewModel?: {
+                          title?: { content?: string };
+                          metadata?: {
+                            contentMetadataViewModel?: {
+                              metadataRows?: Array<{
+                                metadataParts?: Array<{
+                                  text?: { content?: string };
+                                }>;
+                              }>;
+                            };
+                          };
+                        };
+                      };
+                    };
+                  };
+                };
+              }>;
+            };
+          };
+        };
+      }>;
+    };
+  };
+}
+
+/**
+ * Fallback channel video discovery via YouTube's Innertube `browse` API (Videos tab).
+ * Used automatically whenever YouTube's `/feeds/videos.xml` RSS endpoint returns HTTP 503.
+ */
+async function fetchChannelVideosViaInnertube(
   channel: ResolvedChannel,
   cutoffTimeMs: number,
 ): Promise<VideoCandidate[]> {
-  const rssUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channel.channelId)}`;
-  const maxAttempts = 3;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), RSS_FETCH_TIMEOUT_MS);
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), RSS_FETCH_TIMEOUT_MS);
-
-    try {
-      const response = await fetch(rssUrl, {
-        method: "GET",
-        signal: controller.signal,
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-          Accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+  try {
+    const response = await fetch("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: "WEB",
+            clientVersion: "2.20250101.00.00",
+            hl: "en",
+            gl: "US",
+          },
         },
-      });
+        browseId: channel.channelId,
+        // "Videos" tab param (already excludes Shorts)
+        params: "EgZ2aWRlb3PyBgQKAjoA",
+      }),
+    });
 
-      if ((response.status === 503 || response.status === 429) && attempt < maxAttempts) {
-        clearTimeout(timeout);
-        await sleep(attempt * 1_200);
+    if (!response.ok) {
+      throw new Error(`Innertube browse HTTP ${response.status}`);
+    }
+
+    const data = (await response.json()) as InnertubeBrowseResponse;
+    const channelName =
+      data.metadata?.channelMetadataRenderer?.title?.trim() || channel.handle;
+
+    const tabs = data.contents?.twoColumnBrowseResultsRenderer?.tabs ?? [];
+    const videosTab =
+      tabs.find((t) => t.tabRenderer?.selected) ??
+      tabs.find((t) => t.tabRenderer?.title === "Videos");
+    const items = videosTab?.tabRenderer?.content?.richGridRenderer?.contents ?? [];
+
+    const nowMs = Date.now();
+    const videos: VideoCandidate[] = [];
+
+    for (const item of items) {
+      const content = item.richItemRenderer?.content;
+      if (!content) continue;
+
+      let videoId: string | undefined;
+      let title: string | undefined;
+      let viewsText = "";
+      let publishedText = "";
+
+      if (content.lockupViewModel) {
+        const vm = content.lockupViewModel;
+        videoId = vm.contentId?.trim();
+        const meta = vm.metadata?.lockupMetadataViewModel;
+        title = meta?.title?.content?.trim();
+
+        const parts =
+          meta?.metadata?.contentMetadataViewModel?.metadataRows?.flatMap(
+            (r) => r.metadataParts ?? [],
+          ) ?? [];
+        for (const part of parts) {
+          const text = part.text?.content?.trim() ?? "";
+          if (!text) continue;
+          if (/views?\b/i.test(text) && !viewsText) {
+            viewsText = text;
+          } else if (/(ago|just now)/i.test(text) && !publishedText) {
+            publishedText = text;
+          }
+        }
+      } else if (content.videoRenderer) {
+        const vr = content.videoRenderer;
+        videoId = vr.videoId?.trim();
+        title = (vr.title?.simpleText ?? vr.title?.runs?.map((r) => r.text ?? "").join(""))?.trim();
+        viewsText =
+          vr.viewCountText?.simpleText ??
+          vr.viewCountText?.runs?.map((r) => r.text ?? "").join("") ??
+          "";
+        publishedText = vr.publishedTimeText?.simpleText ?? "";
+      }
+
+      if (!videoId || !title || !publishedText) continue;
+
+      const publishedAt = parseRelativePublishedDate(publishedText, nowMs);
+      // Allow a 60s margin so exact "2 days ago" on a 48h window isn't missed by a millisecond
+      if (!publishedAt || publishedAt.getTime() < cutoffTimeMs - 60_000) {
         continue;
       }
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const xml = await response.text();
-      const parsed = xmlParser.parse(xml) as RawAtomFeed;
-      const feed = parsed.feed;
-      if (!feed?.entry) return [];
-
-      const entries = Array.isArray(feed.entry) ? feed.entry : [feed.entry];
-      const videos: VideoCandidate[] = [];
-
-      for (const entry of entries) {
-        const videoId = entry["yt:videoId"]?.trim();
-        const title = entry.title?.trim();
-        const publishedRaw = entry.published?.trim();
-        if (!videoId || !title || !publishedRaw) continue;
-
-        const publishedAt = new Date(publishedRaw);
-        if (Number.isNaN(publishedAt.getTime()) || publishedAt.getTime() < cutoffTimeMs) {
-          continue;
-        }
-
-        const rawViews = entry["media:group"]?.["media:community"]?.["media:statistics"]?.["@_views"];
-        const views = Number.parseInt(String(rawViews ?? "0"), 10);
-
-        const links = Array.isArray(entry.link)
-          ? entry.link
-          : entry.link
-            ? [entry.link]
-            : [];
-        const alternateHref =
-          links.find((l) => l["@_rel"] === "alternate")?.["@_href"] ??
-          links[0]?.["@_href"] ??
-          `https://www.youtube.com/watch?v=${videoId}`;
-
-        const isShortUrl = /\/shorts\//i.test(alternateHref);
-        const channelName =
-          entry.author?.name?.trim() || feed.title?.trim() || channel.handle;
-
-        videos.push({
-          videoId,
-          channelId: entry["yt:channelId"]?.trim() || channel.channelId,
-          channelHandle: channel.handle,
-          channelName,
-          title: decodeHtmlEntities(title),
-          publishedAt,
-          views: Number.isFinite(views) ? views : 0,
-          url: `https://www.youtube.com/watch?v=${videoId}`,
-          isShortUrl,
-        });
-      }
-
-      return videos;
-    } finally {
-      clearTimeout(timeout);
+      videos.push({
+        videoId,
+        channelId: channel.channelId,
+        channelHandle: channel.handle,
+        channelName,
+        title: decodeHtmlEntities(title),
+        publishedAt,
+        views: parseCompactViewCount(viewsText),
+        url: `https://www.youtube.com/watch?v=${videoId}`,
+        isShortUrl: false,
+      });
     }
+
+    return videos;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchChannelRss(
+  channel: ResolvedChannel,
+  cutoffTimeMs: number,
+  skipRss: boolean,
+): Promise<{ videos: VideoCandidate[]; usedFallback: boolean; rssWas503: boolean }> {
+  if (skipRss) {
+    const videos = await fetchChannelVideosViaInnertube(channel, cutoffTimeMs);
+    return { videos, usedFallback: true, rssWas503: false };
   }
 
-  return [];
+  const rssUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channel.channelId)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), RSS_FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(rssUrl, {
+      method: "GET",
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+      },
+    });
+
+    if (response.status === 503 || response.status === 429) {
+      clearTimeout(timeout);
+      const videos = await fetchChannelVideosViaInnertube(channel, cutoffTimeMs);
+      return { videos, usedFallback: true, rssWas503: true };
+    }
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const xml = await response.text();
+    const parsed = xmlParser.parse(xml) as RawAtomFeed;
+    const feed = parsed.feed;
+    if (!feed?.entry) return { videos: [], usedFallback: false, rssWas503: false };
+
+    const entries = Array.isArray(feed.entry) ? feed.entry : [feed.entry];
+    const videos: VideoCandidate[] = [];
+
+    for (const entry of entries) {
+      const videoId = entry["yt:videoId"]?.trim();
+      const title = entry.title?.trim();
+      const publishedRaw = entry.published?.trim();
+      if (!videoId || !title || !publishedRaw) continue;
+
+      const publishedAt = new Date(publishedRaw);
+      if (Number.isNaN(publishedAt.getTime()) || publishedAt.getTime() < cutoffTimeMs) {
+        continue;
+      }
+
+      const rawViews = entry["media:group"]?.["media:community"]?.["media:statistics"]?.["@_views"];
+      const views = Number.parseInt(String(rawViews ?? "0"), 10);
+
+      const links = Array.isArray(entry.link)
+        ? entry.link
+        : entry.link
+          ? [entry.link]
+          : [];
+      const alternateHref =
+        links.find((l) => l["@_rel"] === "alternate")?.["@_href"] ??
+        links[0]?.["@_href"] ??
+        `https://www.youtube.com/watch?v=${videoId}`;
+
+      const isShortUrl = /\/shorts\//i.test(alternateHref);
+      const channelName =
+        entry.author?.name?.trim() || feed.title?.trim() || channel.handle;
+
+      videos.push({
+        videoId,
+        channelId: entry["yt:channelId"]?.trim() || channel.channelId,
+        channelHandle: channel.handle,
+        channelName,
+        title: decodeHtmlEntities(title),
+        publishedAt,
+        views: Number.isFinite(views) ? views : 0,
+        url: `https://www.youtube.com/watch?v=${videoId}`,
+        isShortUrl,
+      });
+    }
+
+    return { videos, usedFallback: false, rssWas503: false };
+  } catch (rssError) {
+    // Fallback to Innertube browse if RSS fails unexpectedly
+    try {
+      const videos = await fetchChannelVideosViaInnertube(channel, cutoffTimeMs);
+      return { videos, usedFallback: true, rssWas503: false };
+    } catch {
+      throw rssError;
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export async function fetchRecentChannelVideos(
@@ -228,28 +448,41 @@ export async function fetchRecentChannelVideos(
   const cutoffTimeMs = Date.now() - options.maxVideoAgeHours * 60 * 60 * 1000;
   const allVideos: VideoCandidate[] = [];
   let failedChannels = 0;
+  let consecutiveRss503 = 0;
+  let rssOutageFallbackActive = false;
 
   const batchSize = Math.max(1, options.concurrency);
   for (let i = 0; i < channels.length; i += batchSize) {
     const batch = channels.slice(i, i + batchSize);
     const results = await Promise.allSettled(
-      batch.map((ch) => fetchChannelRss(ch, cutoffTimeMs)),
+      batch.map((ch) => fetchChannelRss(ch, cutoffTimeMs, rssOutageFallbackActive)),
     );
 
     results.forEach((result, idx) => {
       const ch = batch[idx]!;
       if (result.status === "fulfilled") {
-        allVideos.push(...result.value);
+        allVideos.push(...result.value.videos);
+        if (result.value.rssWas503) {
+          consecutiveRss503++;
+          if (!rssOutageFallbackActive && consecutiveRss503 >= 3) {
+            rssOutageFallbackActive = true;
+            console.warn(
+              "[youtube] YouTube RSS returning HTTP 503 — switching remaining channels to Innertube browse fallback.",
+            );
+          }
+        } else if (!result.value.usedFallback) {
+          consecutiveRss503 = 0;
+        }
       } else {
         failedChannels++;
         const msg =
           result.reason instanceof Error ? result.reason.message : String(result.reason);
-        console.warn(`[youtube] RSS failed for ${ch.handle} (${ch.channelId}): ${msg}`);
+        console.warn(`[youtube] Feed failed for ${ch.handle} (${ch.channelId}): ${msg}`);
       }
     });
 
     if (i + batchSize < channels.length) {
-      await sleep(400);
+      await sleep(350);
     }
   }
 
