@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ViralMoment } from "./analyzer.js";
 import type { AppConfig } from "./config.js";
+import { isXConfigured } from "./xPoster.js";
 import type { XRadarReport } from "./xRadar.js";
 import { formatTimestampMMSS, type VideoCandidate } from "./youtube.js";
 
@@ -35,15 +36,30 @@ function truncateText(text: string, maxLen: number): string {
   return `${text.slice(0, maxLen - 3)}...`;
 }
 
-function buildLeadKeyboard(leadId?: number): InlineKeyboardMarkup | undefined {
+function buildLeadKeyboard(
+  config: AppConfig,
+  leadId?: number,
+): InlineKeyboardMarkup | undefined {
   if (!leadId) return undefined;
+
+  if (isXConfigured(config)) {
+    return {
+      inline_keyboard: [
+        [
+          { text: "✅ Post to X", callback_data: `post:${leadId}` },
+          { text: "🎬 Clip 1080p", callback_data: `clip:${leadId}` },
+        ],
+        [{ text: "❌ Skip", callback_data: `skip:${leadId}` }],
+      ],
+    };
+  }
+
   return {
     inline_keyboard: [
       [
-        { text: "✅ Post to X", callback_data: `post:${leadId}` },
         { text: "🎬 Clip 1080p", callback_data: `clip:${leadId}` },
+        { text: "❌ Skip", callback_data: `skip:${leadId}` },
       ],
-      [{ text: "❌ Skip", callback_data: `skip:${leadId}` }],
     ],
   };
 }
@@ -205,7 +221,7 @@ export async function sendTelegramLeadAlert(
     return false;
   }
 
-  const replyMarkup = buildLeadKeyboard(leadId);
+  const replyMarkup = buildLeadKeyboard(config, leadId);
   const markdownMessage = formatTelegramMarkdownV2(video, moment, xRadar, leadId);
   const firstTry = await postTelegramMessage(
     config.telegramBotToken,

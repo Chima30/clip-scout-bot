@@ -4,7 +4,12 @@ $projectDir = "C:\Users\IN\.gemini\antigravity\scratch\clip-scout-bot"
 $logPath = Join-Path $projectDir "listener.log"
 $prevLogPath = Join-Path $projectDir "listener.prev.log"
 
-# Ensure Node.js and WinGet Links (yt-dlp, ffmpeg) are on PATH
+# Stop any previous telegramListener process so restarts cleanly reload .env without duplicate pollers
+Get-CimInstance Win32_Process |
+    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*telegramListener*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+# Ensure Node.js and WinGet Links (yt-dlp, ffmpeg, deno) are on PATH
 $extraPaths = @(
     "C:\Program Files\nodejs",
     (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links")
