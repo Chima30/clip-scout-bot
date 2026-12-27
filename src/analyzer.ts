@@ -153,11 +153,14 @@ function validateAndNormalizeMoments(
     }
 
     const startSeconds = Math.max(0, Math.round(startRaw));
-    const upperBound = maxDurationSeconds > 0 ? maxDurationSeconds + 10 : startSeconds + 135;
-    let endSeconds = Math.min(upperBound, Math.round(endRaw));
+    let endSeconds = Math.round(endRaw);
+
+    if (maxDurationSeconds > startSeconds + 15) {
+      endSeconds = Math.min(maxDurationSeconds + 10, endSeconds);
+    }
 
     if (endSeconds <= startSeconds) {
-      endSeconds = Math.min(upperBound, startSeconds + 75);
+      endSeconds = startSeconds + 75;
     }
     // Enforce <= 140s hard cap so clips always stay tight for X
     if (endSeconds - startSeconds > 140) {
@@ -339,7 +342,7 @@ export class ViralMomentAnalyzer {
         }
 
         const parsed = parseJsonResponse(rawText);
-        return validateAndNormalizeMoments(parsed, video.durationSeconds ?? 1500);
+        return validateAndNormalizeMoments(parsed, video.durationSeconds ?? 0);
       } catch (error) {
         lastError = error;
         const message = error instanceof Error ? error.message : String(error);
