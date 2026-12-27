@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import { GoogleGenAI, MediaResolution, Type, type Schema } from "@google/genai";
 import type { AppConfig } from "./config.js";
 import { sanitizeMainPostCaption } from "./credits.js";
 import type { VideoCandidate } from "./youtube.js";
@@ -274,6 +274,89 @@ export class ViralMomentAnalyzer {
         const backoffMs = attempt * 6_000;
         console.warn(
           `[analyzer] Gemini transient error on attempt ${attempt}/${maxAttempts} (${message}). Retrying in ${backoffMs / 1000}s...`,
+        );
+        await sleep(backoffMs);
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  /**
+   * Cloud-proof fallback: passes the public YouTube URL directly to Gemini's native
+   * video ingestion (`fileData.fileUri`). Google's servers fetch the video directly,
+   * so GitHub Actions / cloud IPs are never blocked by YouTube transcript bot gates.
+   */
+  async analyzeVideoByUrl(video: VideoCandidate): Promise<ViralMoment[]> {
+    const publishedInfo = video.publishedAtExact
+      ? video.publishedAt.toISOString()
+      : `${video.publishedLabel ?? "unknown"} (exact timestamp missing)`;
+    const viewsInfo = video.views > 0 ? video.views.toLocaleString("en-US") : "missing";
+    const durationHint =
+      video.durationSeconds && video.durationSeconds > 0
+        ? `${Math.floor(video.durationSeconds / 60)}m ${video.durationSeconds % 60}s`
+        : "unknown";
+
+    const textPrompt = [
+      `Channel: ${video.channelName} (${video.channelHandle})`,
+      `Video Title: ${video.title}`,
+      `URL: ${video.url}`,
+      `Views: ${viewsInfo}`,
+      `Published: ${publishedInfo}`,
+      `Video Length: ${durationHint}`,
+      "",
+      "Watch and listen to the attached YouTube video directly. Identify the top 1 to 2 viral clip-worthy moments (45 to 110 seconds ideal, never over 140s) with exact integer start_seconds and end_seconds, verbatim quotes actually spoken in the video, and clean main-post X captions following all system instructions. Return [] if the video is a recap/highlight or boring/mid.",
+    ].join("\n");
+
+    const maxAttempts = 3;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const response = await this.ai.models.generateContent({
+          model: this.model,
+          contents: [
+            {
+              fileData: {
+                fileUri: video.url,
+                mimeType: "video/mp4",
+              },
+            },
+            textPrompt,
+          ],
+          config: {
+            systemInstruction: SYSTEM_INSTRUCTION,
+            temperature: 0.3,
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_LOW,
+            responseMimeType: "application/json",
+            responseSchema: VIRAL_MOMENTS_SCHEMA,
+          },
+        });
+
+        const rawText = response.text;
+        if (!rawText) {
+          return [];
+        }
+
+        const parsed = parseJsonResponse(rawText);
+        return validateAndNormalizeMoments(parsed, video.durationSeconds ?? 1500);
+      } catch (error) {
+        lastError = error;
+        const message = error instanceof Error ? error.message : String(error);
+        const isRetryable =
+          message.includes("429") ||
+          message.includes("503") ||
+          message.includes("RESOURCE_EXHAUSTED") ||
+          message.includes("overloaded") ||
+          message.includes("fetch failed");
+
+        if (!isRetryable || attempt === maxAttempts) {
+          break;
+        }
+
+        const backoffMs = attempt * 8_000;
+        console.warn(
+          `[analyzer] Gemini YouTube URL transient error on attempt ${attempt}/${maxAttempts} (${message}). Retrying in ${backoffMs / 1000}s...`,
         );
         await sleep(backoffMs);
       }

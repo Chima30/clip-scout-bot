@@ -105,8 +105,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 5. Fetch transcripts, analyze with Gemini, store leads, and alert on Telegram
+  // 5. Fetch transcripts (with native Gemini YouTube URL fallback for cloud IPs), store leads, and alert
   let analyzedCount = 0;
+  let directUrlAnalyzedCount = 0;
   let qualifyingVideosWithLeads = 0;
   let skippedNoTranscript = 0;
   let skippedTooShort = 0;
@@ -116,6 +117,7 @@ async function main(): Promise<void> {
   let totalQualifyingLeads = 0;
   let alertsSent = 0;
   const noTranscriptBuffer: Array<{ video_id: string; channel_name: string; title: string }> = [];
+  const MAX_DIRECT_URL_DURATION_SECONDS = 25 * 60;
 
   for (let i = 0; i < batchToProcess.length; i++) {
     const ranked = batchToProcess[i]!;
@@ -135,29 +137,6 @@ async function main(): Promise<void> {
       await sleep(1_000);
     }
 
-    if (transcriptResult.status === "no_transcript") {
-      skippedNoTranscript++;
-      consecutiveNoTranscript++;
-      consecutiveRateLimits = 0;
-      console.log(`  -> Skipping (no transcript): ${transcriptResult.reason}`);
-      noTranscriptBuffer.push({
-        video_id: video.videoId,
-        channel_name: video.channelName,
-        title: video.title,
-      });
-
-      // Cloud-IP protection: if 5 high-view videos in a row return no captions with
-      // zero successful fetches, YouTube is likely stripping captions for this IP.
-      if (analyzedCount === 0 && consecutiveNoTranscript >= 5) {
-        console.warn(
-          "[youtube] 5 consecutive videos returned no captions with 0 successes (likely cloud IP caption block). " +
-            "Stopping early WITHOUT marking them processed so a local scan can process them.",
-        );
-        break;
-      }
-      continue;
-    }
-
     if (transcriptResult.status === "too_short") {
       skippedTooShort++;
       consecutiveRateLimits = 0;
@@ -171,54 +150,98 @@ async function main(): Promise<void> {
       continue;
     }
 
-    if (transcriptResult.status === "rate_limited") {
-      rateLimitedCount++;
-      consecutiveRateLimits++;
-      console.warn(
-        `  -> Transcript rate-limited (${transcriptResult.reason}). Leaving unprocessed for retry.`,
-      );
-      if (consecutiveRateLimits >= 5) {
-        console.warn(
-          "[youtube] 5 consecutive transcript rate limits detected (common on cloud CI IPs). " +
-            "Stopping transcript fetches early — run `npm run scan` locally for full throughput.",
+    const canUseDirectUrlFallback =
+      video.durationSeconds === undefined ||
+      video.durationSeconds <= MAX_DIRECT_URL_DURATION_SECONDS;
+
+    let useDirectUrl = false;
+
+    if (transcriptResult.status === "no_transcript") {
+      if (canUseDirectUrlFallback) {
+        useDirectUrl = true;
+        console.log(
+          `  -> No captions (${transcriptResult.reason}). Using native Gemini YouTube URL analysis...`,
         );
-        break;
+      } else {
+        skippedNoTranscript++;
+        consecutiveNoTranscript++;
+        consecutiveRateLimits = 0;
+        console.log(
+          `  -> Skipping (>25m video with no transcript): ${transcriptResult.reason}`,
+        );
+        noTranscriptBuffer.push({
+          video_id: video.videoId,
+          channel_name: video.channelName,
+          title: video.title,
+        });
+        continue;
       }
-      await sleep(2_000);
-      continue;
+    } else if (transcriptResult.status === "rate_limited") {
+      if (canUseDirectUrlFallback) {
+        useDirectUrl = true;
+        console.log(
+          `  -> Cloud IP caption gate (${transcriptResult.reason}). Switching to native Gemini YouTube URL analysis...`,
+        );
+      } else {
+        rateLimitedCount++;
+        consecutiveRateLimits++;
+        console.warn(
+          `  -> Transcript rate-limited on >25m video (${transcriptResult.reason}). Leaving unprocessed.`,
+        );
+        if (consecutiveRateLimits >= 5) {
+          console.warn(
+            "[youtube] 5 consecutive >25m videos rate-limited without fallback. Stopping early.",
+          );
+          break;
+        }
+        await sleep(2_000);
+        continue;
+      }
     }
 
     consecutiveRateLimits = 0;
     consecutiveNoTranscript = 0;
-    console.log(
-      `  -> Transcript fetched (${transcriptResult.segmentCount} segments, ~${Math.round(transcriptResult.estimatedDurationSeconds / 60)}m). Analyzing with ${config.geminiModel}...`,
-    );
 
-    // Also enforce the >20 min full-episode skip rule once exact duration is known from YouTube
-    if (
-      transcriptResult.estimatedDurationSeconds > 20 * 60 &&
-      ranked.matchedThemes.length === 0
-    ) {
-      skippedTooShort++;
+    let videoDescription = "";
+
+    if (!useDirectUrl && transcriptResult.status === "ok") {
+      // Also enforce the >20 min full-episode skip rule once exact duration is known from YouTube
+      if (
+        transcriptResult.estimatedDurationSeconds > 20 * 60 &&
+        ranked.matchedThemes.length === 0
+      ) {
+        skippedTooShort++;
+        console.log(
+          `  -> Skipping (>20m full episode without clear hook: ${Math.round(transcriptResult.estimatedDurationSeconds / 60)}m).`,
+        );
+        await db.markVideoProcessed({
+          video_id: video.videoId,
+          channel_name: video.channelName,
+          title: video.title,
+        });
+        continue;
+      }
+
+      videoDescription = transcriptResult.description;
       console.log(
-        `  -> Skipping (>20m full episode without clear hook: ${Math.round(transcriptResult.estimatedDurationSeconds / 60)}m).`,
+        `  -> Transcript fetched (${transcriptResult.segmentCount} segments, ~${Math.round(transcriptResult.estimatedDurationSeconds / 60)}m). Analyzing with ${config.geminiModel}...`,
       );
-      await db.markVideoProcessed({
-        video_id: video.videoId,
-        channel_name: video.channelName,
-        title: video.title,
-      });
-      continue;
     }
 
     try {
-      const moments = await analyzer.analyzeVideo(
-        video,
-        transcriptResult.formattedTranscript,
-        transcriptResult.estimatedDurationSeconds,
-        transcriptResult.description,
-      );
+      const moments =
+        useDirectUrl || transcriptResult.status !== "ok"
+          ? await analyzer.analyzeVideoByUrl(video)
+          : await analyzer.analyzeVideo(
+              video,
+              transcriptResult.formattedTranscript,
+              transcriptResult.estimatedDurationSeconds,
+              transcriptResult.description,
+            );
       analyzedCount++;
+      if (useDirectUrl) {
+        directUrlAnalyzedCount++;
+      }
 
       // Mark processed first so clip_leads foreign key reference always succeeds
       await db.markVideoProcessed({
@@ -240,7 +263,7 @@ async function main(): Promise<void> {
           buildRotatedReplyCredit({
             channelHandle: video.channelHandle,
             channelName: video.channelName,
-            videoDescription: transcriptResult.description,
+            videoDescription,
             guestName: m.guest_name,
             isSingleSpeaker: m.is_single_speaker,
           }).replyText,
@@ -313,7 +336,7 @@ async function main(): Promise<void> {
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log("\n=== Scan Summary ===");
   console.log(`Storage mode:          ${db.mode}`);
-  console.log(`Qualifying videos:     ${qualifyingVideosWithLeads}/${maxPerRun} (analyzed ${analyzedCount})`);
+  console.log(`Qualifying videos:     ${qualifyingVideosWithLeads}/${maxPerRun} (analyzed ${analyzedCount}, via YouTube URL: ${directUrlAnalyzedCount})`);
   console.log(`Skipped (no captions): ${skippedNoTranscript}`);
   console.log(`Skipped (<3m / >20m):  ${skippedTooShort}`);
   console.log(`Rate-limited:          ${rateLimitedCount}`);

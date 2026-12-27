@@ -47,4 +47,5 @@ jobs:
           MAX_VIDEO_AGE_HOURS: ${{ vars.MAX_VIDEO_AGE_HOURS || '168' }}
           MAX_VIDEOS_PER_RUN: ${{ vars.MAX_VIDEOS_PER_RUN || '10' }}
           MIN_VIRAL_SCORE: ${{ vars.MIN_VIRAL_SCORE || '7' }}
+          GEMINI_DELAY_MS: ${{ vars.GEMINI_DELAY_MS || '6000' }}
         run: npm run scan
