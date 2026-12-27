@@ -192,8 +192,12 @@ export async function clipYouTubeVideo(
   const requestedDuration = Math.min(config.maxClipDurationSeconds, endSeconds - startSeconds);
   let realignedNote: string | null = null;
 
-  // Validate bounds against real video duration & self-heal drifted cloud timestamps via local transcript
-  const transcriptCheck = await fetchTimestampedTranscript(req.videoId, 5).catch(() => null);
+  // Validate bounds against real video duration & self-heal drifted cloud timestamps via local/Monid transcript
+  const transcriptCheck = await fetchTimestampedTranscript(
+    req.videoId,
+    5,
+    config.monidApiKey,
+  ).catch(() => null);
   if (transcriptCheck && transcriptCheck.status === "ok" && transcriptCheck.estimatedDurationSeconds > 10) {
     const realDur = transcriptCheck.estimatedDurationSeconds;
     if (startSeconds >= realDur - 5 || endSeconds > realDur + 15) {

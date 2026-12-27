@@ -20,7 +20,7 @@ async function main(): Promise<void> {
     `[config] minViews=${config.minViews.toLocaleString("en-US")} | ` +
       `maxAge=${config.maxVideoAgeHours}h | minDuration=${config.minVideoDurationSeconds}s | ` +
       `maxVideos=${config.maxVideosPerRun} | minViralScore=${config.minViralScore} | ` +
-      `model=${config.geminiModel} | xRadar=${config.apifyToken ? "ON" : "OFF"}`,
+      `model=${config.geminiModel} | xRadar=${config.apifyToken ? "ON" : "OFF"} | monid=${config.monidApiKey ? "ON" : "OFF"}`,
   );
 
   // 1. Load resolved YouTube channel IDs
@@ -131,6 +131,7 @@ async function main(): Promise<void> {
     const transcriptResult = await fetchTimestampedTranscript(
       video.videoId,
       config.minVideoDurationSeconds,
+      config.monidApiKey,
     );
     // Gentle pause between YouTube transcript calls to avoid burst rate limits
     if (i < batchToProcess.length - 1) {

@@ -24,6 +24,7 @@ export interface AppConfig {
   supabaseKey: string | null;
   apifyToken: string | null;
   apifyXActorId: string;
+  monidApiKey: string | null;
 
   // X (Twitter) Free-Tier Posting (OAuth 1.0a)
   xApiKey: string | null;
@@ -98,6 +99,7 @@ export function loadConfig(): AppConfig {
     supabaseKey,
     apifyToken: optionalEnv("APIFY_TOKEN"),
     apifyXActorId: optionalEnv("APIFY_X_ACTOR_ID") ?? "apidojo/tweet-scraper",
+    monidApiKey: optionalEnv("MONID_API_KEY"),
 
     xApiKey: optionalEnv("X_API_KEY"),
     xApiSecret: optionalEnv("X_API_SECRET"),

@@ -1,6 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { YoutubeTranscript } from "youtube-transcript";
 import type { ResolvedChannel } from "./config.js";
+import { fetchTranscriptViaMonid } from "./monid.js";
 
 export interface VideoCandidate {
   videoId: string;
@@ -827,18 +828,21 @@ function formatTranscriptResult(
 
 /**
  * Fetches YouTube captions and formats them as `[MM:SS] text`.
- * Uses YouTube's Innertube ANDROID player endpoint first (fast, avoids watch-page
- * scraping rate limits), with automatic retry on transient 429 and fallback to
- * the `youtube-transcript` library.
+ * 1. Tries YouTube's Innertube ANDROID player endpoint first (fast & free on residential IPs).
+ * 2. If blocked/rate-limited or missing captions (common on cloud/GitHub Actions IPs) and
+ *    MONID_API_KEY is configured, uses Monid's $0.00 `sft /free/youtube/transcript` endpoint
+ *    for exact millisecond timestamps.
+ * 3. Falls back to the `youtube-transcript` library if needed.
  */
 export async function fetchTimestampedTranscript(
   videoId: string,
   minDurationSeconds: number,
+  monidApiKey?: string | null,
 ): Promise<TranscriptFetchResult> {
   // 1. Primary: YouTube Innertube ANDROID player captions (with 1 transient 429 retry)
   let innertube = await fetchViaInnertubeAndroid(videoId, minDurationSeconds);
   if (innertube.kind === "rate_limited") {
-    await sleep(4_000);
+    await sleep(3_000);
     innertube = await fetchViaInnertubeAndroid(videoId, minDurationSeconds);
   }
 
@@ -857,11 +861,28 @@ export async function fetchTimestampedTranscript(
       reason: innertube.reason,
     };
   }
+
+  // 2. Cloud-proof $0 fallback: Monid Simple Free Tools (/free/youtube/transcript)
+  if (monidApiKey) {
+    const monid = await fetchTranscriptViaMonid(monidApiKey, videoId, "en");
+    if (monid.kind === "ok") {
+      return formatTranscriptResult(
+        monid.segments,
+        monid.estimatedDurationSeconds,
+        minDurationSeconds,
+        "",
+      );
+    }
+    if (monid.kind === "no_transcript" && innertube.kind !== "rate_limited") {
+      return { status: "no_transcript", reason: monid.reason };
+    }
+  }
+
   if (innertube.kind === "rate_limited") {
     return { status: "rate_limited", reason: innertube.reason };
   }
 
-  // 2. Fallback: youtube-transcript library
+  // 3. Secondary fallback: youtube-transcript library
   try {
     const libSegments = await fetchViaYoutubeTranscriptLib(videoId);
     if (libSegments.length > 0) {
