@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig, type AppConfig } from "./config.js";
 import { createDatabase } from "./db.js";
+import { fetchVideoDetailsViaMonid } from "./monid.js";
 import { fetchTimestampedTranscript, formatTimestampMMSS } from "./youtube.js";
 
 export interface ClipRequest {
@@ -171,6 +172,34 @@ function findQuoteSecondsInFormattedTranscript(
   return bestScore >= 0.45 ? bestSeconds : null;
 }
 
+async function probeVideoDurationSeconds(
+  ytDlpBin: string,
+  denoBin: string | null,
+  videoId: string,
+  monidApiKey?: string | null,
+): Promise<number | null> {
+  if (monidApiKey) {
+    const details = await fetchVideoDetailsViaMonid(monidApiKey, videoId).catch(() => null);
+    if (details?.durationSeconds && details.durationSeconds > 0) {
+      return details.durationSeconds;
+    }
+  }
+
+  const args = ["--no-playlist", "--no-warnings", "--print", "duration"];
+  if (denoBin) {
+    args.push("--js-runtimes", `deno:${denoBin}`);
+  }
+  args.push(`https://www.youtube.com/watch?v=${videoId}`);
+
+  try {
+    const res = await runProcess(ytDlpBin, args);
+    const parsed = Number.parseFloat(res.stdout.trim().split(/\s+/)[0] ?? "");
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Downloads only the requested clip window from YouTube at the sharpest 1080p bitrate
  * (using YouTube Premium cookies when available) and re-encodes with X-optimized
@@ -191,19 +220,38 @@ export async function clipYouTubeVideo(
   let endSeconds = Math.max(startSeconds + 5, Math.floor(req.endSeconds));
   const requestedDuration = Math.min(config.maxClipDurationSeconds, endSeconds - startSeconds);
   let realignedNote: string | null = null;
+  let knownRealDuration: number | null = null;
 
-  // Validate bounds against real video duration & self-heal drifted cloud timestamps via local/Monid transcript
+  // Validate bounds against real video duration & self-heal drifted cloud timestamps via transcript
   const transcriptCheck = await fetchTimestampedTranscript(
     req.videoId,
     5,
     config.monidApiKey,
   ).catch(() => null);
-  if (transcriptCheck && transcriptCheck.status === "ok" && transcriptCheck.estimatedDurationSeconds > 10) {
-    const realDur = transcriptCheck.estimatedDurationSeconds;
+
+  if (
+    transcriptCheck &&
+    transcriptCheck.status === "ok" &&
+    transcriptCheck.estimatedDurationSeconds > 10
+  ) {
+    knownRealDuration = transcriptCheck.estimatedDurationSeconds;
+  } else {
+    // Even if video has NO captions, probe exact duration so ffmpeg never seeks past EOF
+    knownRealDuration = await probeVideoDurationSeconds(
+      ytDlpBin,
+      denoBin,
+      req.videoId,
+      config.monidApiKey,
+    );
+  }
+
+  if (knownRealDuration !== null && knownRealDuration > 10) {
+    const realDur = knownRealDuration;
     if (startSeconds >= realDur - 5 || endSeconds > realDur + 15) {
-      const quoteSec = req.keyQuote
-        ? findQuoteSecondsInFormattedTranscript(transcriptCheck.formattedTranscript, req.keyQuote)
-        : null;
+      const quoteSec =
+        req.keyQuote && transcriptCheck?.status === "ok"
+          ? findQuoteSecondsInFormattedTranscript(transcriptCheck.formattedTranscript, req.keyQuote)
+          : null;
 
       if (quoteSec !== null) {
         const newStart = Math.max(0, quoteSec - 25);
@@ -216,8 +264,9 @@ export async function clipYouTubeVideo(
         endSeconds = newEnd;
       } else if (startSeconds >= realDur - 5) {
         throw new Error(
-          `Clip start ${formatTimestampMMSS(startSeconds)} is past the end of this video (real length: ${formatTimestampMMSS(realDur)}). ` +
-            `Send /clip ${req.leadId ?? req.videoId} <startSec> <endSec> with valid timestamps.`,
+          `Clip start ${formatTimestampMMSS(startSeconds)} is past the end of this video (real length: ${formatTimestampMMSS(realDur)}, no captions available to auto-realign).\n` +
+            `Watch https://youtu.be/${req.videoId} and send:\n` +
+            `/clip ${req.leadId ?? req.videoId} <startSec> <endSec>`,
         );
       } else {
         endSeconds = realDur;
@@ -227,6 +276,9 @@ export async function clipYouTubeVideo(
 
   const maxEnd = startSeconds + config.maxClipDurationSeconds;
   endSeconds = Math.min(endSeconds, maxEnd);
+  if (knownRealDuration !== null && endSeconds > knownRealDuration) {
+    endSeconds = knownRealDuration;
+  }
   const durationSeconds = Math.max(5, endSeconds - startSeconds);
 
   const prefix = req.leadId ? `lead-${req.leadId}_${req.videoId}` : req.videoId;
@@ -235,23 +287,24 @@ export async function clipYouTubeVideo(
   const finalMp4Path = path.join(config.clipsDir, `${baseName}.mp4`);
   const videoUrl = `https://www.youtube.com/watch?v=${req.videoId}`;
 
-  const buildYtDlpArgs = (cookieArgs: readonly string[]): string[] => {
+  const buildYtDlpArgs = (cookieArgs: readonly string[], useSectionDownload: boolean): string[] => {
     const args: string[] = [
       "--no-playlist",
       "--no-warnings",
       // Highest-bitrate direct HTTPS 1080p video + audio (excludes HLS/m3u8 streams that fail in ffmpeg --download-sections)
       "-f",
-      "bv*[protocol=https][width<=1920][height<=1920]+ba[protocol=https]/bv*[protocol^=http][protocol!*=m3u8][width<=1920][height<=1920]+ba[protocol^=http][protocol!*=m3u8]/best[protocol=https][width<=1920][height<=1920]",
+      "bv*[protocol=https][width<=1920][height<=1920]+ba[protocol=https]/bv*[protocol^=http][protocol!*=m3u8][width<=1920][height<=1920]+ba[protocol^=http][protocol!*=m3u8]/best[width<=1920][height<=1920]",
       "-S",
       "proto:https,res:1080,vbr,fps,codec:h264:vp9:av01",
-      "--download-sections",
-      `*${startSeconds}-${endSeconds}`,
-      "--force-keyframes-at-cuts",
       "--merge-output-format",
       "mkv",
       "-o",
       rawTemplate,
     ];
+
+    if (useSectionDownload) {
+      args.push("--download-sections", `*${startSeconds}-${endSeconds}`, "--force-keyframes-at-cuts");
+    }
 
     if (ffmpegDir) {
       args.push("--ffmpeg-location", ffmpegDir);
@@ -266,35 +319,43 @@ export async function clipYouTubeVideo(
 
   let usedPremiumCookies = false;
   let cookieFallbackNote: string | null = null;
+  let downloadedFullVideo = false;
   let dlResult: ExecResult;
 
   const cookiesFilePath = config.ytDlpCookiesFile
     ? path.resolve(config.projectRoot, config.ytDlpCookiesFile)
     : null;
 
-  if (cookiesFilePath && existsSync(cookiesFilePath)) {
-    console.log(`[clipper] Downloading 1080p slice using cookies file (${cookiesFilePath})...`);
-    dlResult = await runProcess(ytDlpBin, buildYtDlpArgs(["--cookies", cookiesFilePath]));
-    if (dlResult.code === 0) {
-      usedPremiumCookies = true;
-    } else {
+  const attemptDownload = async (useSectionDownload: boolean): Promise<ExecResult> => {
+    if (cookiesFilePath && existsSync(cookiesFilePath)) {
+      console.log(`[clipper] Downloading 1080p using cookies file (${cookiesFilePath})...`);
+      const res = await runProcess(
+        ytDlpBin,
+        buildYtDlpArgs(["--cookies", cookiesFilePath], useSectionDownload),
+      );
+      if (res.code === 0) {
+        usedPremiumCookies = true;
+        return res;
+      }
       cookieFallbackNote = "cookies.txt download failed; fell back to standard 1080p";
       console.warn(`[clipper] ${cookieFallbackNote}. Retrying without cookies...`);
-      dlResult = await runProcess(ytDlpBin, buildYtDlpArgs([]));
+      return runProcess(ytDlpBin, buildYtDlpArgs([], useSectionDownload));
     }
-  } else if (config.ytDlpCookiesBrowser) {
-    console.log(
-      `[clipper] Downloading 1080p slice using ${config.ytDlpCookiesBrowser} Premium session...`,
-    );
-    dlResult = await runProcess(
-      ytDlpBin,
-      buildYtDlpArgs(["--cookies-from-browser", config.ytDlpCookiesBrowser]),
-    );
 
-    if (dlResult.code === 0) {
-      usedPremiumCookies = true;
-    } else {
-      const errText = `${dlResult.stderr}\n${dlResult.stdout}`.toLowerCase();
+    if (config.ytDlpCookiesBrowser) {
+      console.log(
+        `[clipper] Downloading 1080p using ${config.ytDlpCookiesBrowser} Premium session...`,
+      );
+      const res = await runProcess(
+        ytDlpBin,
+        buildYtDlpArgs(["--cookies-from-browser", config.ytDlpCookiesBrowser], useSectionDownload),
+      );
+      if (res.code === 0) {
+        usedPremiumCookies = true;
+        return res;
+      }
+
+      const errText = `${res.stderr}\n${res.stdout}`.toLowerCase();
       const isCookieLock =
         errText.includes("could not copy") ||
         errText.includes("dpapi") ||
@@ -307,12 +368,35 @@ export async function clipYouTubeVideo(
         cookieFallbackNote =
           "Chrome locked its cookie DB while open (used standard 1080p; close Chrome or export cookies.txt for 1080p Enhanced Bitrate)";
         console.warn(`[clipper] ${cookieFallbackNote}`);
-        dlResult = await runProcess(ytDlpBin, buildYtDlpArgs([]));
+        return runProcess(ytDlpBin, buildYtDlpArgs([], useSectionDownload));
       }
+      return res;
     }
-  } else {
-    console.log(`[clipper] Downloading crisp 1080p slice (${startSeconds}s-${endSeconds}s)...`);
-    dlResult = await runProcess(ytDlpBin, buildYtDlpArgs([]));
+
+    console.log(`[clipper] Downloading crisp 1080p (${startSeconds}s-${endSeconds}s)...`);
+    return runProcess(ytDlpBin, buildYtDlpArgs([], useSectionDownload));
+  };
+
+  dlResult = await attemptDownload(true);
+
+  // Fallback: if YouTube remote section-seeking failed with an ffmpeg error on a valid video <= 25 min,
+  // download the stream cleanly and perform the exact trim locally in ffmpeg (100% immune to remote seek bugs).
+  const canFallbackToFullDownload =
+    dlResult.code !== 0 && (knownRealDuration === null || knownRealDuration <= 25 * 60);
+  if (canFallbackToFullDownload) {
+    console.warn(
+      `[clipper] Remote section seek failed — falling back to full download + local ffmpeg trim (${startSeconds}s-${endSeconds}s)...`,
+    );
+    // Clean any partial raw file from the failed attempt
+    for (const stale of readdirSync(config.clipsDir).filter((f) =>
+      f.startsWith(`${baseName}.raw.`),
+    )) {
+      await unlink(path.join(config.clipsDir, stale)).catch(() => {});
+    }
+    dlResult = await attemptDownload(false);
+    if (dlResult.code === 0) {
+      downloadedFullVideo = true;
+    }
   }
 
   if (dlResult.code !== 0) {
@@ -333,8 +417,11 @@ export async function clipYouTubeVideo(
     // Master encode tuned specifically for X's video transcoder:
     // H.264 High Profile, yuv420p, CRF 17 (visually lossless), 12 Mbps ceiling, 192k AAC, faststart
     console.log(`[clipper] Encoding X-optimized 1080p master MP4...`);
-    const ffArgs = [
-      "-y",
+    const ffArgs: string[] = ["-y"];
+    if (downloadedFullVideo) {
+      ffArgs.push("-ss", String(startSeconds), "-to", String(endSeconds));
+    }
+    ffArgs.push(
       "-i",
       rawFilePath,
       "-map",
@@ -366,7 +453,7 @@ export async function clipYouTubeVideo(
       "-movflags",
       "+faststart",
       finalMp4Path,
-    ];
+    );
 
     const ffResult = await runProcess(ffmpegBin, ffArgs);
     if (ffResult.code !== 0) {

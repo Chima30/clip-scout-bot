@@ -2,6 +2,7 @@ import { ViralMomentAnalyzer } from "./analyzer.js";
 import { loadChannels, loadConfig } from "./config.js";
 import { buildRotatedReplyCredit } from "./credits.js";
 import { createDatabase, type ClipLeadRecord } from "./db.js";
+import { fetchVideoDetailsViaMonid } from "./monid.js";
 import { sendTelegramLeadAlert } from "./notify.js";
 import { filterAndRankCandidates } from "./ranker.js";
 import { buildXRadarQuery, checkTopicSaturationOnX } from "./xRadar.js";
@@ -204,6 +205,54 @@ async function main(): Promise<void> {
     consecutiveNoTranscript = 0;
 
     let videoDescription = "";
+
+    // Before using Gemini direct YouTube URL fallback, hydrate exact duration & description via Monid ($0)
+    // so Gemini knows the real video length and never produces out-of-bounds timestamps.
+    if (useDirectUrl && config.monidApiKey) {
+      const details = await fetchVideoDetailsViaMonid(config.monidApiKey, video.videoId);
+      if (details) {
+        if (details.description) {
+          videoDescription = details.description;
+        }
+        if (details.durationSeconds && details.durationSeconds > 0) {
+          video.durationSeconds = details.durationSeconds;
+          if (details.durationSeconds < config.minVideoDurationSeconds) {
+            skippedTooShort++;
+            console.log(
+              `  -> Skipping (short video via Monid metadata: ${details.durationSeconds}s).`,
+            );
+            await db.markVideoProcessed({
+              video_id: video.videoId,
+              channel_name: video.channelName,
+              title: video.title,
+            });
+            continue;
+          }
+          if (details.durationSeconds > MAX_DIRECT_URL_DURATION_SECONDS) {
+            skippedNoTranscript++;
+            console.log(
+              `  -> Skipping (>25m video without transcript: ${Math.round(details.durationSeconds / 60)}m).`,
+            );
+            noTranscriptBuffer.push({
+              video_id: video.videoId,
+              channel_name: video.channelName,
+              title: video.title,
+            });
+            continue;
+          }
+        }
+        if (details.postedAt && !video.publishedAtExact) {
+          const exactDate = new Date(details.postedAt);
+          if (!Number.isNaN(exactDate.getTime())) {
+            video.publishedAt = exactDate;
+            video.publishedAtExact = true;
+          }
+        }
+        if (details.views > video.views) {
+          video.views = details.views;
+        }
+      }
+    }
 
     if (!useDirectUrl && transcriptResult.status === "ok") {
       // Also enforce the >20 min full-episode skip rule once exact duration is known from YouTube

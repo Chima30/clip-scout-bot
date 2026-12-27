@@ -359,7 +359,36 @@ class SupabaseDatabase implements DatabaseClient {
       };
     }
 
-    // Fallback if optional columns haven't been added via schema.sql yet
+    // Fallback 1: status / x_post_url columns not added yet, but first_reply_credit exists
+    const creditQuery = await this.client
+      .from("clip_leads")
+      .select(
+        "id, video_id, title, start_seconds, end_seconds, viral_score, key_quote, x_caption_draft, first_reply_credit, created_at",
+      )
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!creditQuery.error) {
+      if (!creditQuery.data) return null;
+      const row = creditQuery.data;
+      return {
+        id: Number(row.id),
+        video_id: String(row.video_id),
+        title: String(row.title),
+        start_seconds: Number(row.start_seconds),
+        end_seconds: Number(row.end_seconds),
+        viral_score: Number(row.viral_score),
+        key_quote: String(row.key_quote),
+        x_caption_draft: String(row.x_caption_draft),
+        first_reply_credit:
+          typeof row.first_reply_credit === "string" ? row.first_reply_credit : null,
+        status: "pending",
+        x_post_url: null,
+        created_at: typeof row.created_at === "string" ? row.created_at : undefined,
+      };
+    }
+
+    // Fallback 2: minimal original schema without optional columns
     const baseQuery = await this.client
       .from("clip_leads")
       .select(
