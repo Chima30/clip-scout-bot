@@ -386,6 +386,66 @@ export async function clipYouTubeVideo(
   };
 }
 
+/**
+ * Ensures an MP4 stays below Telegram's 50 MB bot upload cap (default 47 MB target).
+ * If already small enough, returns the original path; otherwise encodes a crisp 1080p
+ * CRF 21 copy that fits cleanly in Telegram.
+ */
+export async function ensureUnderTelegramSizeLimit(
+  filePath: string,
+  sizeBytes: number,
+  maxBytes = 47 * 1024 * 1024,
+): Promise<{ filePath: string; sizeBytes: number; tempCopyPath: string | null }> {
+  if (sizeBytes <= maxBytes) {
+    return { filePath, sizeBytes, tempCopyPath: null };
+  }
+
+  const ffmpegBin = await resolveBinary("ffmpeg");
+  const tempCopyPath = filePath.replace(/\.mp4$/i, ".tg.mp4");
+  console.log(
+    `[clipper] ${(sizeBytes / (1024 * 1024)).toFixed(1)} MB exceeds Telegram cap — encoding crisp 1080p CRF 21 copy...`,
+  );
+
+  const ffResult = await runProcess(ffmpegBin, [
+    "-y",
+    "-i",
+    filePath,
+    "-c:v",
+    "libx264",
+    "-profile:v",
+    "high",
+    "-level",
+    "4.2",
+    "-pix_fmt",
+    "yuv420p",
+    "-crf",
+    "21",
+    "-preset",
+    "medium",
+    "-maxrate",
+    "2.5M",
+    "-bufsize",
+    "5M",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "160k",
+    "-ar",
+    "48000",
+    "-movflags",
+    "+faststart",
+    tempCopyPath,
+  ]);
+
+  if (ffResult.code !== 0) {
+    const details = (ffResult.stderr || ffResult.stdout).trim().slice(-300);
+    throw new Error(`ffmpeg Telegram fit encode failed (exit ${ffResult.code}): ${details}`);
+  }
+
+  const info = await stat(tempCopyPath);
+  return { filePath: tempCopyPath, sizeBytes: info.size, tempCopyPath };
+}
+
 // Standalone CLI: `npm run clip -- <leadId|videoId> [startSec] [endSec]`
 const isDirectExecution =
   process.argv[1] &&

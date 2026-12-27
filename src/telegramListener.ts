@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { clipYouTubeVideo } from "./clipper.js";
+import { unlink } from "node:fs/promises";
+import { clipYouTubeVideo, ensureUnderTelegramSizeLimit } from "./clipper.js";
 import { loadConfig, type AppConfig } from "./config.js";
 import { sanitizeMainPostCaption } from "./credits.js";
 import { createDatabase, type DatabaseClient } from "./db.js";
@@ -103,25 +104,46 @@ async function handleClipAndOptionalPost(
       : "1080p H.264 High Profile";
 
     if (!postToX) {
+      const prepared = await ensureUnderTelegramSizeLimit(
+        clip.filePath,
+        clip.sizeBytes,
+        TELEGRAM_VIDEO_UPLOAD_LIMIT_BYTES,
+      );
+      const sendSizeMb = (prepared.sizeBytes / (1024 * 1024)).toFixed(1);
+
       let previewSent = false;
-      if (clip.sizeBytes <= TELEGRAM_VIDEO_UPLOAD_LIMIT_BYTES) {
-        previewSent = await sendTelegramVideoFile(
-          config,
-          clip.filePath,
-          `🎬 Lead #${lead.id} (${actualRangeLabel}, ${sizeMb} MB, ${qualityTag})\n\n${lead.title}`,
-        );
+      if (prepared.sizeBytes <= TELEGRAM_VIDEO_UPLOAD_LIMIT_BYTES) {
+        const videoCaption = `🎬 Lead #${lead.id} (${actualRangeLabel}, ${sendSizeMb} MB, ${qualityTag})\n\n${lead.title}`;
+        previewSent = await sendTelegramVideoFile(config, prepared.filePath, videoCaption);
+        if (!previewSent) {
+          await sleep(2_500);
+          previewSent = await sendTelegramVideoFile(config, prepared.filePath, videoCaption);
+        }
       }
 
-      const lines = [
-        `✅ Crisp clip saved locally!`,
-        `File: ${clip.filePath}`,
-        `Specs: ${sizeMb} MB | ${clip.durationSeconds}s (${actualRangeLabel}) | ${qualityTag}`,
-      ];
+      if (previewSent) {
+        // Delete local MP4(s) right after Telegram confirms delivery so disk space never fills up
+        await unlink(clip.filePath).catch(() => {});
+        if (prepared.tempCopyPath) {
+          await unlink(prepared.tempCopyPath).catch(() => {});
+        }
+      } else if (prepared.tempCopyPath) {
+        await unlink(prepared.tempCopyPath).catch(() => {});
+      }
+
+      const lines = previewSent
+        ? [
+            `✅ Delivered to Telegram & auto-cleaned from local disk!`,
+            `Specs: ${sendSizeMb} MB | ${clip.durationSeconds}s (${actualRangeLabel}) | ${qualityTag}`,
+          ]
+        : [
+            `⚠️ Telegram video upload failed (${sendSizeMb} MB) — kept locally so you don't lose it:`,
+            `File: ${clip.filePath}`,
+            `Specs: ${sizeMb} MB | ${clip.durationSeconds}s (${actualRangeLabel}) | ${qualityTag}`,
+          ];
+
       if (clip.realignedNote) {
         lines.push(`🔄 ${clip.realignedNote}`);
-      }
-      if (!previewSent && clip.sizeBytes > TELEGRAM_VIDEO_UPLOAD_LIMIT_BYTES) {
-        lines.push(`(Skipped Telegram preview: ${sizeMb} MB exceeds Telegram's 50 MB bot upload limit.)`);
       }
       if (clip.cookieFallbackNote) {
         lines.push(`Note: ${clip.cookieFallbackNote}`);
@@ -152,6 +174,8 @@ async function handleClipAndOptionalPost(
       caption: lead.x_caption_draft,
       firstReplyCredit: lead.first_reply_credit,
     });
+
+    await unlink(clip.filePath).catch(() => {});
 
     await db.updateClipLeadStatus(lead.id, "posted", posted.tweetUrl);
 
