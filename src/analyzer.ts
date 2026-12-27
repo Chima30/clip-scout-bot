@@ -19,7 +19,7 @@ export interface ViralMoment {
 const VIRAL_MOMENTS_SCHEMA: Schema = {
   type: Type.ARRAY,
   description:
-    "Top 1 to 2 strongest clip-worthy moments (45-110s ideal) from the transcript, or an empty array [] if the video is a recap/highlight, generic, or mid.",
+    "Top 1 to 2 strongest clip-worthy moments (45-110s ideal) from the video/transcript, or an empty array [] if the video is a recap/highlight, generic, or mid.",
   items: {
     type: Type.OBJECT,
     properties: {
@@ -27,14 +27,23 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
         type: Type.STRING,
         description: "Short punchy hook naming the guest/subject (max 10 words).",
       },
+      start_timestamp: {
+        type: Type.STRING,
+        description: "Exact start timestamp formatted as MM:SS (e.g. '06:05' or '11:02').",
+      },
+      end_timestamp: {
+        type: Type.STRING,
+        description:
+          "Exact end timestamp formatted as MM:SS (e.g. '07:11' or '12:05'). Ideal clip length is 45 to 110 seconds (never over 140s).",
+      },
       start_seconds: {
         type: Type.INTEGER,
-        description: "Exact integer start timestamp in seconds.",
+        description: "Exact integer start time in TOTAL SECONDS (minutes * 60 + seconds, e.g. 11:02 = 662, NEVER write 1102).",
       },
       end_seconds: {
         type: Type.INTEGER,
         description:
-          "Exact integer end timestamp in seconds. Ideal clip duration is 45 to 110 seconds (never over 140s).",
+          "Exact integer end time in TOTAL SECONDS (minutes * 60 + seconds, e.g. 12:05 = 725, NEVER write 1205). Ideal clip duration is 45 to 110 seconds (never over 140s).",
       },
       viral_score: {
         type: Type.INTEGER,
@@ -72,6 +81,8 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
     },
     required: [
       "title",
+      "start_timestamp",
+      "end_timestamp",
       "start_seconds",
       "end_seconds",
       "viral_score",
@@ -121,6 +132,22 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function parseTimestampString(ts: unknown): number | null {
+  if (typeof ts !== "string") return null;
+  const parts = ts
+    .trim()
+    .split(":")
+    .map((p) => Number.parseInt(p, 10));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    return parts[0]! * 60 + parts[1]!;
+  }
+  if (parts.length === 3) {
+    return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+  }
+  return null;
+}
+
 function validateAndNormalizeMoments(
   raw: unknown,
   maxDurationSeconds: number,
@@ -131,7 +158,10 @@ function validateAndNormalizeMoments(
 
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const candidate = item as Partial<ViralMoment>;
+    const candidate = item as Partial<ViralMoment> & {
+      start_timestamp?: string;
+      end_timestamp?: string;
+    };
 
     const title = typeof candidate.title === "string" ? candidate.title.trim() : "";
     const whyItWorks =
@@ -144,8 +174,11 @@ function validateAndNormalizeMoments(
 
     if (!title || !captionRaw) continue;
 
-    const startRaw = Number(candidate.start_seconds);
-    const endRaw = Number(candidate.end_seconds);
+    // Prefer exact MM:SS string parsing (avoids LLM MMSS-as-integer confusion like 11:02 -> 1102)
+    const parsedStartTs = parseTimestampString(candidate.start_timestamp);
+    const parsedEndTs = parseTimestampString(candidate.end_timestamp);
+    const startRaw = parsedStartTs ?? Number(candidate.start_seconds);
+    const endRaw = parsedEndTs ?? Number(candidate.end_seconds);
     const scoreRaw = Number(candidate.viral_score);
 
     if (!Number.isFinite(startRaw) || !Number.isFinite(endRaw) || !Number.isFinite(scoreRaw)) {

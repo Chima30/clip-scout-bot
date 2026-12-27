@@ -262,14 +262,39 @@ export async function clipYouTubeVideo(
         console.warn(`[clipper] ${realignedNote}`);
         startSeconds = newStart;
         endSeconds = newEnd;
-      } else if (startSeconds >= realDur - 5) {
-        throw new Error(
-          `Clip start ${formatTimestampMMSS(startSeconds)} is past the end of this video (real length: ${formatTimestampMMSS(realDur)}, no captions available to auto-realign).\n` +
-            `Watch https://youtu.be/${req.videoId} and send:\n` +
-            `/clip ${req.leadId ?? req.videoId} <startSec> <endSec>`,
-        );
       } else {
-        endSeconds = realDur;
+        // Check if an older cloud lead stored MMSS digits as integer seconds (e.g. 11:02 -> 1102)
+        const mmStart = Math.floor(startSeconds / 100);
+        const ssStart = startSeconds % 100;
+        const mmEnd = Math.floor(endSeconds / 100);
+        const ssEnd = endSeconds % 100;
+        const decodedStart = mmStart * 60 + ssStart;
+        const decodedEnd = mmEnd * 60 + ssEnd;
+
+        if (
+          startSeconds >= 100 &&
+          ssStart < 60 &&
+          ssEnd < 60 &&
+          decodedStart < realDur - 10 &&
+          decodedEnd > decodedStart + 10 &&
+          decodedEnd <= realDur + 10
+        ) {
+          const clampedEnd = Math.min(realDur, decodedEnd);
+          realignedNote =
+            `Decoded MMSS timestamp (${startSeconds}-${endSeconds}) -> exact ` +
+            `${formatTimestampMMSS(decodedStart)}-${formatTimestampMMSS(clampedEnd)} in ${formatTimestampMMSS(realDur)} video.`;
+          console.warn(`[clipper] ${realignedNote}`);
+          startSeconds = decodedStart;
+          endSeconds = clampedEnd;
+        } else if (startSeconds >= realDur - 5) {
+          throw new Error(
+            `Clip start ${formatTimestampMMSS(startSeconds)} is past the end of this video (real length: ${formatTimestampMMSS(realDur)}, no captions available to auto-realign).\n` +
+              `Watch https://youtu.be/${req.videoId} and send:\n` +
+              `/clip ${req.leadId ?? req.videoId} <startSec> <endSec>`,
+          );
+        } else {
+          endSeconds = realDur;
+        }
       }
     }
   }
