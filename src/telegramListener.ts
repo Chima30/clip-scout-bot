@@ -93,8 +93,10 @@ async function handleClipAndOptionalPost(
       startSeconds: startSec,
       endSeconds: endSec,
       leadId: lead.id,
+      keyQuote: lead.key_quote,
     });
 
+    const actualRangeLabel = `${formatTimestampMMSS(clip.startSeconds)} - ${formatTimestampMMSS(clip.endSeconds)}`;
     const sizeMb = (clip.sizeBytes / (1024 * 1024)).toFixed(1);
     const qualityTag = clip.usedPremiumCookies
       ? "1080p (YouTube Premium cookies)"
@@ -106,15 +108,18 @@ async function handleClipAndOptionalPost(
         previewSent = await sendTelegramVideoFile(
           config,
           clip.filePath,
-          `🎬 Lead #${lead.id} (${rangeLabel}, ${sizeMb} MB, ${qualityTag})\n\n${lead.title}`,
+          `🎬 Lead #${lead.id} (${actualRangeLabel}, ${sizeMb} MB, ${qualityTag})\n\n${lead.title}`,
         );
       }
 
       const lines = [
         `✅ Crisp clip saved locally!`,
         `File: ${clip.filePath}`,
-        `Specs: ${sizeMb} MB | ${clip.durationSeconds}s | ${qualityTag}`,
+        `Specs: ${sizeMb} MB | ${clip.durationSeconds}s (${actualRangeLabel}) | ${qualityTag}`,
       ];
+      if (clip.realignedNote) {
+        lines.push(`🔄 ${clip.realignedNote}`);
+      }
       if (!previewSent && clip.sizeBytes > TELEGRAM_VIDEO_UPLOAD_LIMIT_BYTES) {
         lines.push(`(Skipped Telegram preview: ${sizeMb} MB exceeds Telegram's 50 MB bot upload limit.)`);
       }

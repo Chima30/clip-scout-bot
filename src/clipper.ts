@@ -5,13 +5,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig, type AppConfig } from "./config.js";
 import { createDatabase } from "./db.js";
-import { formatTimestampMMSS } from "./youtube.js";
+import { fetchTimestampedTranscript, formatTimestampMMSS } from "./youtube.js";
 
 export interface ClipRequest {
   videoId: string;
   startSeconds: number;
   endSeconds: number;
   leadId?: number;
+  keyQuote?: string;
 }
 
 export interface ClipResult {
@@ -22,6 +23,7 @@ export interface ClipResult {
   endSeconds: number;
   usedPremiumCookies: boolean;
   cookieFallbackNote: string | null;
+  realignedNote: string | null;
 }
 
 interface ExecResult {
@@ -100,7 +102,7 @@ function findInWinGetPackages(exeName: string): string | null {
   return null;
 }
 
-export async function resolveBinary(name: "yt-dlp" | "ffmpeg"): Promise<string> {
+export async function resolveBinary(name: "yt-dlp" | "ffmpeg" | "deno"): Promise<string> {
   const exeName = process.platform === "win32" ? `${name}.exe` : name;
 
   // 1. Check WinGet Links / Packages first on Windows (works even before PATH refreshes)
@@ -122,6 +124,53 @@ export async function resolveBinary(name: "yt-dlp" | "ffmpeg"): Promise<string> 
   );
 }
 
+function findQuoteSecondsInFormattedTranscript(
+  formattedTranscript: string,
+  quote: string,
+): number | null {
+  const cleanWords = quote
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  if (cleanWords.length === 0) return null;
+
+  const lines = formattedTranscript.split("\n");
+  const parsed: Array<{ seconds: number; text: string }> = [];
+  for (const line of lines) {
+    const m = line.match(/^\[(\d+):(\d{2})\]\s*(.*)$/);
+    if (!m?.[1] || !m[2]) continue;
+    parsed.push({
+      seconds: Number.parseInt(m[1], 10) * 60 + Number.parseInt(m[2], 10),
+      text: (m[3] ?? "").toLowerCase().replace(/[^a-z0-9\s]/g, " "),
+    });
+  }
+  if (parsed.length === 0) return null;
+
+  let bestScore = 0;
+  let bestSeconds: number | null = null;
+  const targetWords = new Set(cleanWords);
+
+  // Slide a 5-line transcript window to locate the exact spoken quote
+  for (let i = 0; i < parsed.length; i++) {
+    const windowText = parsed
+      .slice(i, i + 5)
+      .map((p) => p.text)
+      .join(" ");
+    let hits = 0;
+    for (const w of targetWords) {
+      if (windowText.includes(w)) hits++;
+    }
+    const ratio = hits / targetWords.size;
+    if (ratio > bestScore) {
+      bestScore = ratio;
+      bestSeconds = parsed[i]!.seconds;
+    }
+  }
+
+  return bestScore >= 0.45 ? bestSeconds : null;
+}
+
 /**
  * Downloads only the requested clip window from YouTube at the sharpest 1080p bitrate
  * (using YouTube Premium cookies when available) and re-encodes with X-optimized
@@ -133,15 +182,48 @@ export async function clipYouTubeVideo(
 ): Promise<ClipResult> {
   const ytDlpBin = await resolveBinary("yt-dlp");
   const ffmpegBin = await resolveBinary("ffmpeg");
+  const denoBin = await resolveBinary("deno").catch(() => null);
   const ffmpegDir = path.isAbsolute(ffmpegBin) ? path.dirname(ffmpegBin) : null;
 
   await mkdir(config.clipsDir, { recursive: true });
 
-  const startSeconds = Math.max(0, Math.floor(req.startSeconds));
-  const rawEnd = Math.max(startSeconds + 5, Math.floor(req.endSeconds));
+  let startSeconds = Math.max(0, Math.floor(req.startSeconds));
+  let endSeconds = Math.max(startSeconds + 5, Math.floor(req.endSeconds));
+  const requestedDuration = Math.min(config.maxClipDurationSeconds, endSeconds - startSeconds);
+  let realignedNote: string | null = null;
+
+  // Validate bounds against real video duration & self-heal drifted cloud timestamps via local transcript
+  const transcriptCheck = await fetchTimestampedTranscript(req.videoId, 5).catch(() => null);
+  if (transcriptCheck && transcriptCheck.status === "ok" && transcriptCheck.estimatedDurationSeconds > 10) {
+    const realDur = transcriptCheck.estimatedDurationSeconds;
+    if (startSeconds >= realDur - 5 || endSeconds > realDur + 15) {
+      const quoteSec = req.keyQuote
+        ? findQuoteSecondsInFormattedTranscript(transcriptCheck.formattedTranscript, req.keyQuote)
+        : null;
+
+      if (quoteSec !== null) {
+        const newStart = Math.max(0, quoteSec - 25);
+        const newEnd = Math.min(realDur, Math.max(newStart + 45, newStart + requestedDuration));
+        realignedNote =
+          `Auto-realigned drifted timestamps (${formatTimestampMMSS(startSeconds)}-${formatTimestampMMSS(endSeconds)}) ` +
+          `to real quote location (${formatTimestampMMSS(newStart)}-${formatTimestampMMSS(newEnd)}) in ${formatTimestampMMSS(realDur)} video.`;
+        console.warn(`[clipper] ${realignedNote}`);
+        startSeconds = newStart;
+        endSeconds = newEnd;
+      } else if (startSeconds >= realDur - 5) {
+        throw new Error(
+          `Clip start ${formatTimestampMMSS(startSeconds)} is past the end of this video (real length: ${formatTimestampMMSS(realDur)}). ` +
+            `Send /clip ${req.leadId ?? req.videoId} <startSec> <endSec> with valid timestamps.`,
+        );
+      } else {
+        endSeconds = realDur;
+      }
+    }
+  }
+
   const maxEnd = startSeconds + config.maxClipDurationSeconds;
-  const endSeconds = Math.min(rawEnd, maxEnd);
-  const durationSeconds = endSeconds - startSeconds;
+  endSeconds = Math.min(endSeconds, maxEnd);
+  const durationSeconds = Math.max(5, endSeconds - startSeconds);
 
   const prefix = req.leadId ? `lead-${req.leadId}_${req.videoId}` : req.videoId;
   const baseName = `${prefix}_${startSeconds}-${endSeconds}`;
@@ -153,11 +235,11 @@ export async function clipYouTubeVideo(
     const args: string[] = [
       "--no-playlist",
       "--no-warnings",
-      // Highest-bitrate 1080p video + best audio (picks 1080p Premium Enhanced Bitrate when unlocked)
+      // Highest-bitrate direct HTTPS 1080p video + audio (excludes HLS/m3u8 streams that fail in ffmpeg --download-sections)
       "-f",
-      "bv*[height<=1080]+ba/best[height<=1080]",
+      "bv*[protocol=https][width<=1920][height<=1920]+ba[protocol=https]/bv*[protocol^=http][protocol!*=m3u8][width<=1920][height<=1920]+ba[protocol^=http][protocol!*=m3u8]/best[protocol=https][width<=1920][height<=1920]",
       "-S",
-      "res:1080,vbr,fps,codec:h264:vp9:av01",
+      "proto:https,res:1080,vbr,fps,codec:h264:vp9:av01",
       "--download-sections",
       `*${startSeconds}-${endSeconds}`,
       "--force-keyframes-at-cuts",
@@ -169,6 +251,9 @@ export async function clipYouTubeVideo(
 
     if (ffmpegDir) {
       args.push("--ffmpeg-location", ffmpegDir);
+    }
+    if (denoBin) {
+      args.push("--js-runtimes", `deno:${denoBin}`);
     }
 
     args.push(...cookieArgs, videoUrl);
@@ -297,6 +382,7 @@ export async function clipYouTubeVideo(
     endSeconds,
     usedPremiumCookies,
     cookieFallbackNote,
+    realignedNote,
   };
 }
 
@@ -321,6 +407,7 @@ if (isDirectExecution) {
     let startSeconds = startArg;
     let endSeconds = endArg;
     let leadId: number | undefined;
+    let keyQuote: string | undefined;
 
     if (/^\d+$/.test(target)) {
       leadId = Number.parseInt(target, 10);
@@ -333,6 +420,7 @@ if (isDirectExecution) {
       videoId = lead.video_id;
       startSeconds = startArg ?? lead.start_seconds;
       endSeconds = endArg ?? lead.end_seconds;
+      keyQuote = lead.key_quote;
       console.log(
         `[clip] Lead #${lead.id}: "${lead.title}" (${formatTimestampMMSS(startSeconds)} - ${formatTimestampMMSS(endSeconds)})`,
       );
@@ -348,6 +436,7 @@ if (isDirectExecution) {
       startSeconds,
       endSeconds,
       leadId,
+      keyQuote,
     });
 
     const sizeMb = (result.sizeBytes / (1024 * 1024)).toFixed(2);

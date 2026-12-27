@@ -155,12 +155,20 @@ function validateAndNormalizeMoments(
     const startSeconds = Math.max(0, Math.round(startRaw));
     let endSeconds = Math.round(endRaw);
 
+    // Reject hallucinated timestamps that start past the actual end of the video
+    if (maxDurationSeconds > 0 && startSeconds >= maxDurationSeconds - 10) {
+      continue;
+    }
+
     if (maxDurationSeconds > startSeconds + 15) {
-      endSeconds = Math.min(maxDurationSeconds + 10, endSeconds);
+      endSeconds = Math.min(maxDurationSeconds, endSeconds);
     }
 
     if (endSeconds <= startSeconds) {
-      endSeconds = startSeconds + 75;
+      endSeconds =
+        maxDurationSeconds > startSeconds + 15
+          ? Math.min(maxDurationSeconds, startSeconds + 75)
+          : startSeconds + 75;
     }
     // Enforce <= 140s hard cap so clips always stay tight for X
     if (endSeconds - startSeconds > 140) {
@@ -297,8 +305,8 @@ export class ViralMomentAnalyzer {
     const viewsInfo = video.views > 0 ? video.views.toLocaleString("en-US") : "missing";
     const durationHint =
       video.durationSeconds && video.durationSeconds > 0
-        ? `${Math.floor(video.durationSeconds / 60)}m ${video.durationSeconds % 60}s`
-        : "unknown";
+        ? `${Math.floor(video.durationSeconds / 60)}m ${video.durationSeconds % 60}s (${video.durationSeconds} total seconds — start_seconds and end_seconds MUST both be strictly less than ${video.durationSeconds})`
+        : "unknown (do NOT guess timestamps beyond the real end of the video)";
 
     const textPrompt = [
       `Channel: ${video.channelName} (${video.channelHandle})`,
@@ -308,7 +316,7 @@ export class ViralMomentAnalyzer {
       `Published: ${publishedInfo}`,
       `Video Length: ${durationHint}`,
       "",
-      "Watch and listen to the attached YouTube video directly. Identify the top 1 to 2 viral clip-worthy moments (45 to 110 seconds ideal, never over 140s) with exact integer start_seconds and end_seconds, verbatim quotes actually spoken in the video, and clean main-post X captions following all system instructions. Return [] if the video is a recap/highlight or boring/mid.",
+      "Watch and listen to the attached YouTube video directly. Identify the top 1 to 2 viral clip-worthy moments (45 to 110 seconds ideal, never over 140s) with ACCURATE integer start_seconds and end_seconds strictly within the real duration of the video, verbatim quotes actually spoken in the video, and clean main-post X captions following all system instructions. Return [] if the video is a recap/highlight or boring/mid.",
     ].join("\n");
 
     const maxAttempts = 3;
