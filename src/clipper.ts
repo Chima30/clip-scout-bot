@@ -347,9 +347,12 @@ export async function clipYouTubeVideo(
   let downloadedFullVideo = false;
   let dlResult: ExecResult;
 
+  const defaultCookiesPath = path.join(config.projectRoot, "cookies.txt");
   const cookiesFilePath = config.ytDlpCookiesFile
     ? path.resolve(config.projectRoot, config.ytDlpCookiesFile)
-    : null;
+    : existsSync(defaultCookiesPath)
+      ? defaultCookiesPath
+      : null;
 
   const attemptDownload = async (useSectionDownload: boolean): Promise<ExecResult> => {
     if (cookiesFilePath && existsSync(cookiesFilePath)) {
