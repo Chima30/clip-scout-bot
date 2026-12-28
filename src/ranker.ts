@@ -1,6 +1,11 @@
 import type { VideoCandidate } from "./youtube.js";
 
-export type ClipTheme = "money" | "conflict" | "fanbase" | "personal_reveal";
+export type ClipTheme =
+  | "movie_hype"
+  | "money"
+  | "conflict"
+  | "fanbase"
+  | "personal_reveal";
 
 export interface RankedVideoCandidate {
   video: VideoCandidate;
@@ -21,49 +26,52 @@ export interface PreFilterReport {
 }
 
 /**
- * Priority official podcast & interview channels featuring athletes, celebrities,
- * musicians, and public figures.
+ * Top-tier movie press tour, A-list celebrity, and massive X-fanbase interview shows.
  */
 const PRIORITY_CHANNELS = new Set([
-  // Top-named priority sources
-  "clubshayshay",
+  // Blockbuster Movie & A-List Celebrity Press Tours
   "firstwefeast",
-  "newheightshow",
-  "pardonmytakepodcast",
-  "impaulsive",
-  "theboardroom",
-  // Close athlete & celebrity interview peers
-  "thepivot",
-  "club520podcast",
-  "podcastp",
-  "allthesmokeproductions",
-  "gilsarena",
-  "camnewton",
-  "theoverlap",
+  "colliderinterviews",
+  "joshhorowitz",
   "vanityfair",
   "gq",
   "wired",
   "buzzfeedceleb",
   "variety",
   "thr",
+  "entertainmenttonight",
+  "accesshollywood",
+  "ladbibleentertainment",
+  "ladbible",
+  "joe_co_uk",
+  "fandango",
+  "rottentomatoes",
+  "imdb",
   "complex",
-  "thegrahamnortonshow",
   "fallontonight",
   "jimmykimmellive",
-  "colbertlateshow",
+  "officialgrahamnorton",
   "latenightseth",
+  "colbertlateshow",
   "teamcoco",
+  // Mega Fanbase Celebrity, Athlete & Pop-Culture Podcasts
+  "clubshayshay",
+  "newheightshow",
+  "pardonmytakepodcast",
+  "impaulsive",
+  "theboardroom",
   "joerogan",
-  "thediaryofaceo",
-  "shawnryanshow",
   "callherdaddy",
   "theovon",
-  "drinkchamps",
+  "smartless",
+  "applemusic",
   "breakfastclubpower1051fm",
+  "drinkchamps",
   "milliondollazworthofgame",
-  "djvlad",
-  "softwhiteunderbelly",
-  "piersmorganuncensored",
+  "thepivot",
+  "club520podcast",
+  "allthesmokeproductions",
+  "camnewton",
 ]);
 
 const SKIP_RECAP_OR_NEWS_PATTERNS: readonly RegExp[] = [
@@ -71,26 +79,30 @@ const SKIP_RECAP_OR_NEWS_PATTERNS: readonly RegExp[] = [
   /\b(injury report|injury update|injury news|ruled out|out for season|torn acl|concussion protocol)\b/i,
   /\b(insider update|breaking trade|trade deadline tracker|box score|play-by-play|starting lineup)\b/i,
   /\b(week \d+ (picks|predictions|preview|recap)|fantasy football|waiver wire|mock draft)\b/i,
+  /\b(official trailer|teaser trailer|trailer breakdown|ending explained|easter eggs|movie review)\b/i,
 ];
 
 const GENERIC_LONG_EPISODE_PATTERNS: readonly RegExp[] = [
-  /\b(full episode|marathon|livestream|live stream|watch along|watchalong|q&a stream|compilation|best of 20\d\d)\b/i,
+  /\b(full episode|marathon|livestream|live stream|watch along|watchalong|q&a stream|compilation|best of 20\d\d|holiday special|throwback)\b/i,
   /^(?:ep\.?|episode)\s*#?\d+\b/i,
 ];
 
 const THEME_PATTERNS: Record<ClipTheme, readonly RegExp[]> = {
+  movie_hype: [
+    /\b(marvel|mcu|avengers|doomsday|secret wars|spider[- ]man|batman|superman|dc|star wars|dune|jumanji|avatar|deadpool|wolverine|thor|iron man|doctor doom|x[- ]men|stranger things|euphoria|gta|gta 6|oscar|oscars|grammy|grammys|emmy|netflix|hbo|disney|pixar|sequel|casting|cast|co[- ]star|on set|filming|director|blockbuster|box office|premiere|superhero|villain|cameo|franchise|trilogy|reunion|stunt|stunts)\b/i,
+  ],
   money: [
     /\$\d/i,
     /\b(million|billion|salary|taxes|tax|spending|spent|broke|bankrupt|paycheck|loan|borrow|contract|paid|payday|net worth|money|rich|wealth|cheap|expensive|bought|luxury|rolls[- ]royce|ferrari|private jet|fine|fined|bet|gambl)\b/i,
   ],
   conflict: [
-    /\b(calls? out|called out|roasts?|roasted|clashes?|fiery|beef|feud|fight|fighting|argues?|argument|heated|confront|sideline|blasts?|slams?|destroys?|fires? back|goes? off|rage|rages|hates?|hated|drama|scandal|exposed|exposes|diss|shuts? down|walks? out|banned|sued|lawsuit)\b/i,
+    /\b(calls? out|called out|roasts?|roasted|clashes?|fiery|beef|feud|fight|fighting|argues?|argument|heated|confront|sideline|blasts?|slams?|destroys?|fires? back|goes? off|rage|rages|hates?|hated|drama|scandal|exposed|exposes|diss|shuts? down|walks? out|banned|sued|lawsuit|crashes?|prank|ambush|awkward)\b/i,
   ],
   fanbase: [
-    /\b(cowboys|lakers|celtics|yankees|eagles|chiefs|knicks|warriors|arsenal|man united|real madrid|barcelona|lebron|jordan|kobe|mahomes|brady|messi|ronaldo|fans|fanbase|overrated|underrated|goat|fraud|choke|choking|rigged|scripted|mvp|ring|championship|dynasty|rivalry|rival)\b/i,
+    /\b(cowboys|lakers|celtics|yankees|eagles|chiefs|knicks|warriors|lebron|jordan|kobe|mahomes|brady|messi|ronaldo|taylor swift|drake|kendrick|beyonce|kanye|rihanna|swifties|fans|fanbase|overrated|underrated|goat|fraud|choke|choking|rigged|scripted|mvp|ring|championship|dynasty|rivalry|rival)\b/i,
   ],
   personal_reveal: [
-    /\b(admits?|confess|confession|reveals?|opens? up|secret|regret|regrets|divorce|marriage|wife|husband|kids|family|parents|dad|mom|baby mama|dms?|addiction|sober|depression|mental health|fame|almost died|near death|scared|cried|crying|truth about|real reason|why i left|why i quit|fired|arrested|jail|prison|cheated)\b/i,
+    /\b(admits?|confess|confession|reveals?|opens? up|secret|regret|regrets|divorce|marriage|dating|wife|husband|kids|family|parents|baby mama|dms?|fame|almost died|near death|scared|cried|crying|truth about|real reason|why i left|why i quit|fired|arrested|cheated|tribute|emotional|fangirl)\b/i,
   ],
 };
 
@@ -147,13 +159,15 @@ const TITLE_STOP_WORDS = new Set([
   "admits",
   "shares",
   "addresses",
+  "happy",
+  "holidays",
+  "christmas",
 ]);
 
 /**
- * Heuristic check for whether a title names a specific person (e.g. "DeSean Jackson", "Tom Cruise", "Kevin Feige").
+ * Heuristic check for whether a title names a specific celebrity/guest (e.g. "Tom Cruise", "Florence Pugh", "Kevin Hart").
  */
 export function titleHasNamedPerson(title: string): boolean {
-  // Look for two consecutive capitalized words (First Last) that aren't generic title boilerplate
   const matches = title.match(/\b[A-Z][a-z'’-]{2,}\s+[A-Z][a-z'’-]{2,}\b/g);
   if (!matches) return false;
 
@@ -192,30 +206,30 @@ export function isGenericLongEpisode(
   const isOver20Min = durationSeconds !== undefined && durationSeconds > 20 * 60;
   const looksGenericTitle = GENERIC_LONG_EPISODE_PATTERNS.some((rx) => rx.test(title));
 
-  // Skip generic titles with no named person and no money/conflict/fanbase/reveal hook
+  // Skip generic compilations/throwbacks/marathons even if short
+  if (looksGenericTitle && matchedThemes.length === 0) {
+    return true;
+  }
+
+  // Skip generic titles with no named celebrity and no hype/money/conflict/reveal hook
   if (!hasNamedPerson && matchedThemes.length === 0) {
     return true;
   }
 
   // Skip full episodes > 20 min unless a specific moment hook is clearly present in the title
-  if (isOver20Min) {
-    if (looksGenericTitle && matchedThemes.length === 0) {
-      return true;
-    }
-    if (matchedThemes.length === 0) {
-      return true;
-    }
+  if (isOver20Min && matchedThemes.length === 0) {
+    return true;
   }
 
   return false;
 }
 
 /**
- * Applies the 7-day recency window, skip rules, and 5-factor ranking score:
+ * Applies the 7-day recency window, skip rules, and 5-factor hype + velocity ranking score:
  * 1. Recency (prefer <= 72h, hard cutoff 7 days)
- * 2. Named famous guest + priority interview channel
- * 3. Money / conflict / fanbase / personal reveal theme match
- * 4. Early traction (views per hour since publish)
+ * 2. Named celebrity/guest + priority movie/celebrity press-tour channel
+ * 3. Movie hype / money / conflict / fanbase / personal reveal hook
+ * 4. Early traction (views per hour since publish) — strongly favors fast-climbing hyped videos
  * 5. Clip-ready upload length (strongly prefer 4-13 minute clip uploads)
  */
 export function filterAndRankCandidates(
@@ -273,16 +287,18 @@ export function filterAndRankCandidates(
       recencyScore = 22;
     }
 
-    // 2. Named guest + priority source score
-    const guestScore = (hasNamedPerson ? 15 : 0) + (isPrioritySource ? 10 : 0);
+    // 2. Named celebrity + priority movie/celebrity source score
+    const guestScore = (hasNamedPerson ? 18 : 0) + (isPrioritySource ? 12 : 0);
 
-    // 3. Theme hook score (money, conflict, fanbase, personal reveal)
+    // 3. High-hype theme hook score (movie hype gets extra lift alongside money/conflict/fanbase/reveal)
+    const movieBonus = matchedThemes.includes("movie_hype") ? 8 : 0;
     const themeScore =
-      matchedThemes.length === 0 ? 0 : 18 + Math.min(2, matchedThemes.length - 1) * 6;
+      (matchedThemes.length === 0 ? 0 : 18 + Math.min(2, matchedThemes.length - 1) * 6) +
+      movieBonus;
 
     // 4. Early traction / velocity score (views per hour beats raw age-inflated totals)
     const viewsPerHour = video.views / Math.max(1, ageHours);
-    const tractionScore = Math.min(30, Math.log10(viewsPerHour + 1) * 9);
+    const tractionScore = Math.min(36, Math.log10(viewsPerHour + 1) * 11);
 
     // 5. Clip-friendly length score (4 to 13 min clip uploads perform best)
     let lengthScore = 0;
@@ -294,7 +310,7 @@ export function filterAndRankCandidates(
       } else if (video.durationSeconds > 780 && video.durationSeconds <= 1200) {
         lengthScore = 7;
       } else if (video.durationSeconds > 1200) {
-        lengthScore = -8;
+        lengthScore = -10;
       }
     }
 

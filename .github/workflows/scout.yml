@@ -44,9 +44,9 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
-          MIN_VIEWS: ${{ vars.MIN_VIEWS || '10000' }}
+          MIN_VIEWS: ${{ vars.MIN_VIEWS || '35000' }}
           MAX_VIDEO_AGE_HOURS: ${{ vars.MAX_VIDEO_AGE_HOURS || '168' }}
           MAX_VIDEOS_PER_RUN: ${{ vars.MAX_VIDEOS_PER_RUN || '10' }}
-          MIN_VIRAL_SCORE: ${{ vars.MIN_VIRAL_SCORE || '7' }}
+          MIN_VIRAL_SCORE: ${{ vars.MIN_VIRAL_SCORE || '8' }}
           GEMINI_DELAY_MS: ${{ vars.GEMINI_DELAY_MS || '6000' }}
         run: npm run scan

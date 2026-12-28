@@ -25,14 +25,23 @@ export const SAVED_SHOW_X_HANDLES: Readonly<Record<string, string>> = {
 
   // Celebrity Press Tours, Film & Pop Culture
   firstwefeast: "firstwefeast",
+  colliderinterviews: "Collider",
+  joshhorowitz: "joshuahorowitz",
   vanityfair: "VanityFair",
   gq: "GQMagazine",
   wired: "WIRED",
   buzzfeedceleb: "BuzzFeedCeleb",
   variety: "Variety",
   thr: "THR",
-  complex: "Complex",
+  entertainmenttonight: "etnow",
+  accesshollywood: "accesshollywood",
+  ladbibleentertainment: "ladbible",
   ladbible: "ladbible",
+  joe_co_uk: "JOE_co_uk",
+  fandango: "Fandango",
+  rottentomatoes: "RottenTomatoes",
+  officialgrahamnorton: "TheGNShow",
+  complex: "Complex",
   vogue: "voguemagazine",
   elle: "ELLEmagazine",
   esquire: "esquire",
@@ -40,7 +49,6 @@ export const SAVED_SHOW_X_HANDLES: Readonly<Record<string, string>> = {
   imdb: "IMDb",
   mtv: "MTV",
   etonline: "etnow",
-  accesshollywood: "accesshollywood",
 
   // Mega Podcasts & Long-Form Interviews
   joerogan: "joerogan",
