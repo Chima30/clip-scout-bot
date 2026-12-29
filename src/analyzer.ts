@@ -66,7 +66,7 @@ const VIRAL_MOMENTS_SCHEMA: Schema = {
       x_caption_draft: {
         type: Type.STRING,
         description:
-          "Clean main-post X caption: name the person, tease the payoff, put ONE OR TWO WORDS IN CAPITALS, only quote lines verbatim from title/description/transcript. NO source credits, NO @mentions, NO URLs, NO hashtags.",
+          "Full long-form verbatim X post: 1-2 sentence plain-spoken summary hook naming the celebrity & payoff, followed by the exact word-for-word dialogue/quotes from the clip formatted as clean quoted paragraphs (e.g. 'Host: “...”' / 'Guest: “...”'). NO labels, NO bullets, NO ALL-CAPS spam, NO source credits, NO @mentions, NO URLs, NO hashtags.",
       },
       guest_name: {
         type: Type.STRING,
@@ -126,13 +126,19 @@ CLIP LENGTH & TIMESTAMPS:
 - Ideal cut length: 45 to 110 seconds (HARD MAX: 140 seconds). Tight 45–110s cuts outperform longer clips on X.
 - Start right on the setup/question and end cleanly right after the punchline/payoff.
 
-CAPTION & ANTI-HALLUCINATION RULES:
-1. "x_caption_draft" is ONLY for the clean main native-video post:
-   - Name the celebrity/movie and tease the payoff in the opening line.
-   - Put ONE OR TWO WORDS IN ALL CAPS for punch (e.g., STILL, ROASTS, SAVAGE, NOTHING, SCARED, PAYCHECK TO PAYCHECK) — do not shout whole sentences.
-   - ONLY put a line in quotation marks if that exact line appears in the title, description, or transcript (clean only obvious auto-caption punctuation).
-   - Use short, skimmable lines.
-   - NEVER put source credits ("via...", "ft:", "credit:"), @mentions, YouTube links/URLs, or #hashtags in the main post.
+CAPTION & VERBATIM QUOTE RULES (CRITICAL — FOLLOW THIS EXACT STYLE):
+1. "x_caption_draft" is the complete, ready-to-paste long-form X post for the native video:
+   - Paragraph 1 (Summary Hook): 1–2 plain-spoken sentences naming the celebrity and summarizing the exact story/payoff in the clip. Plain, natural English — NO ALL-CAPS shouting, NO bullet points, NO labels like "The setup:" or "The twist:", NO emojis.
+   - Following Paragraphs (Exact Verbatim Excerpt from the Clip): Include the FULL key exchange / story spoken inside start_seconds..end_seconds WORD-FOR-WORD inside quotation marks (“...”):
+     • If it's a back-and-forth exchange between interviewer and guest, format each turn cleanly with their first name when confirmed, e.g.:
+       Howard: “How many kids did he end up having? Do you know for a fact?”
+
+       Kevin: “We don’t know the factual number. I think if we had to put what we know, I would say 11...”
+
+       “He’s not even sure. And you know what’s crazy is...”
+     • If it's one person speaking uninterrupted, break their exact spoken words into 2–4 clean quoted paragraphs (“...”).
+   - EVERY word inside quotation marks MUST be verbatim from the transcript/video inside the exact clip window (fix only obvious auto-caption punctuation/capitalization — NEVER paraphrase, summarize inside quotes, or invent words!).
+   - NEVER include source credits ("via...", "ft:", "credit:"), @mentions, YouTube links/URLs, or #hashtags in the main post.
    - NEVER use generic AI fluff ("Wait until the end...", "In this eye-opening clip...", "A masterclass in...").
 2. "why_it_works": exactly ONE crisp sentence explaining why X fanbases will engage with this clip.
 3. "moment_to_cut": one crisp sentence stating the exact start and stop cues.
@@ -417,5 +423,108 @@ export class ViralMomentAnalyzer {
     }
 
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+
+  /**
+   * Generates a complete, word-for-word long-form X post from an exact clip transcript excerpt
+   * (used by the Telegram "Get Quotes" button & /quotes command).
+   */
+  async generateVerbatimPostFromExcerpt(params: {
+    leadTitle: string;
+    videoTitle: string;
+    channelName: string;
+    excerptTranscript: string;
+    startLabel: string;
+    endLabel: string;
+  }): Promise<string> {
+    const prompt = [
+      `Channel / Show: ${params.channelName}`,
+      `Video Title: ${params.videoTitle}`,
+      `Clip Topic: ${params.leadTitle}`,
+      `Exact Clip Window: ${params.startLabel} - ${params.endLabel}`,
+      "",
+      "EXACT TRANSCRIPT EXCERPT FROM THIS CLIP WINDOW:",
+      params.excerptTranscript,
+      "",
+      "Write ONE complete, ready-to-paste long-form X post for this exact video clip following this exact structure:",
+      "1. Opening line: 1–2 plain-spoken sentences naming the celebrity and summarizing the exact story/payoff (no ALL-CAPS words, no emojis, no labels, no bullet points).",
+      "2. Blank line, then the exact word-for-word dialogue / quotes spoken in the excerpt above inside quotation marks (“...”):",
+      "   - For a conversation, label speakers cleanly with their real first name if clearly identifiable (e.g., `Host: “...”` or `Kevin: “...”`), or omit speaker labels if solo/uncertain.",
+      "   - Break long quotes into 2–4 clean readable paragraphs.",
+      "   - EVERY SINGLE WORD inside quotation marks must be VERBATIM from the excerpt above (only fix punctuation/capitalization — NEVER paraphrase or invent words).",
+      "3. Strictly NO source credits, NO @mentions, NO URLs, NO hashtags, NO markdown bold/italics, and NO intro/outro chatter. Output ONLY the finished post text.",
+    ].join("\n");
+
+    const response = await this.ai.models.generateContent({
+      model: this.model,
+      contents: prompt,
+      config: {
+        temperature: 0.2,
+      },
+    });
+
+    const raw = (response.text ?? "").trim();
+    if (!raw) {
+      throw new Error("Gemini returned empty quote text.");
+    }
+
+    return sanitizeMainPostCaption(
+      raw.replace(/^```(?:\w+)?\s*/i, "").replace(/\s*```$/i, "").trim(),
+    );
+  }
+
+  /**
+   * Fallback for "Get Quotes" when YouTube captions are unavailable or rate-limited:
+   * passes the YouTube URL directly to Gemini to transcribe & format the exact clip window.
+   */
+  async generateVerbatimPostFromVideoUrl(params: {
+    videoId: string;
+    leadTitle: string;
+    videoTitle: string;
+    channelName: string;
+    startLabel: string;
+    endLabel: string;
+  }): Promise<string> {
+    const prompt = [
+      `Channel / Show: ${params.channelName}`,
+      `Video Title: ${params.videoTitle}`,
+      `Clip Topic: ${params.leadTitle}`,
+      `Exact Clip Window: ${params.startLabel} - ${params.endLabel}`,
+      "",
+      `Listen carefully ONLY to the exact segment from ${params.startLabel} to ${params.endLabel} in the attached YouTube video.`,
+      "Write ONE complete, ready-to-paste long-form X post for this clip following this exact structure:",
+      "1. Opening line: 1–2 plain-spoken sentences naming the celebrity and summarizing the exact story/payoff (no ALL-CAPS words, no emojis, no labels, no bullet points).",
+      "2. Blank line, then the exact word-for-word dialogue / quotes spoken inside that window inside quotation marks (“...”):",
+      "   - For a conversation, label speakers cleanly with their real first name if clearly identifiable (e.g., `Host: “...”` or `Kevin: “...”`), or omit speaker labels if solo/uncertain.",
+      "   - Break long quotes into 2–4 clean readable paragraphs.",
+      "   - EVERY SINGLE WORD inside quotation marks must be VERBATIM from what is actually spoken in the video (NEVER paraphrase or invent words).",
+      "3. Strictly NO source credits, NO @mentions, NO URLs, NO hashtags, NO markdown bold/italics, and NO intro/outro chatter. Output ONLY the finished post text.",
+    ].join("\n");
+
+    const response = await this.ai.models.generateContent({
+      model: this.model,
+      contents: [
+        {
+          fileData: {
+            fileUri: `https://www.youtube.com/watch?v=${params.videoId}`,
+            mimeType: "video/mp4",
+          },
+        },
+        prompt,
+      ],
+      config: {
+        temperature: 0.2,
+        mediaResolution: MediaResolution.MEDIA_RESOLUTION_LOW,
+      },
+    });
+
+    const raw = (response.text ?? "").trim();
+    if (!raw) {
+      throw new Error("Gemini returned empty quote text from video URL.");
+    }
+
+    return sanitizeMainPostCaption(
+      raw.replace(/^```(?:\w+)?\s*/i, "").replace(/\s*```$/i, "").trim(),
+    );
   }
 }

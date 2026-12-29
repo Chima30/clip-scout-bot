@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { unlink } from "node:fs/promises";
+import { ViralMomentAnalyzer } from "./analyzer.js";
 import { clipYouTubeVideo, ensureUnderTelegramSizeLimit } from "./clipper.js";
 import { loadConfig, type AppConfig } from "./config.js";
-import { sanitizeMainPostCaption } from "./credits.js";
+import { buildRotatedReplyCredit, sanitizeMainPostCaption } from "./credits.js";
 import { createDatabase, type DatabaseClient } from "./db.js";
+import { fetchVideoDetailsViaMonid } from "./monid.js";
 import {
   answerTelegramCallback,
   sendTelegramText,
@@ -11,7 +13,7 @@ import {
   updateTelegramMessageButtons,
 } from "./notify.js";
 import { isXConfigured, postVideoToX } from "./xPoster.js";
-import { formatTimestampMMSS } from "./youtube.js";
+import { fetchTimestampedTranscript, formatTimestampMMSS } from "./youtube.js";
 
 interface TelegramUpdate {
   update_id: number;
@@ -36,6 +38,162 @@ const activeJobs = new Set<number>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRichVerbatimPost(caption: string): boolean {
+  const trimmed = caption.trim();
+  const hasQuotes = /[“”]/.test(trimmed) || (trimmed.match(/"/g)?.length ?? 0) >= 2;
+  const hasParagraphs = trimmed.includes("\n\n");
+  return trimmed.length >= 240 && hasQuotes && hasParagraphs;
+}
+
+function sliceFormattedTranscriptWindow(
+  formattedTranscript: string,
+  startSeconds: number,
+  endSeconds: number,
+): string {
+  const windowStart = Math.max(0, startSeconds - 6);
+  const windowEnd = endSeconds + 8;
+  const matchedLines: string[] = [];
+
+  for (const line of formattedTranscript.split("\n")) {
+    const m = line.match(/^\[(\d+):(\d{2})\]/);
+    if (!m?.[1] || !m[2]) continue;
+    const sec = Number.parseInt(m[1], 10) * 60 + Number.parseInt(m[2], 10);
+    if (sec >= windowStart && sec <= windowEnd) {
+      matchedLines.push(line);
+    }
+  }
+
+  return matchedLines.join("\n");
+}
+
+async function handleGetQuotes(
+  config: AppConfig,
+  db: DatabaseClient,
+  leadId: number,
+  forceRegenerate = false,
+): Promise<void> {
+  if (activeJobs.has(leadId)) {
+    await sendTelegramText(config, `⏳ Lead #${leadId} is already being processed...`);
+    return;
+  }
+
+  activeJobs.add(leadId);
+  try {
+    const lead = await db.getClipLeadById(leadId);
+    if (!lead) {
+      await sendTelegramText(config, `❌ Lead #${leadId} was not found in the database.`);
+      return;
+    }
+
+    let mainPost = sanitizeMainPostCaption(lead.x_caption_draft);
+    let replyCredit = lead.first_reply_credit;
+
+    // If the saved caption is short / lacks full verbatim clip dialogue, generate it directly from the exact clip transcript
+    if (forceRegenerate || !isRichVerbatimPost(mainPost)) {
+      await sendTelegramText(
+        config,
+        `📝 Pulling exact verbatim quotes from Lead #${leadId} (${formatTimestampMMSS(lead.start_seconds)} - ${formatTimestampMMSS(lead.end_seconds)})...`,
+      );
+
+      const transcript = await fetchTimestampedTranscript(
+        lead.video_id,
+        5,
+        config.monidApiKey,
+      );
+
+      let videoTitle = lead.title;
+      let channelName = "";
+      let channelHandle = "";
+      let videoDescription = "";
+
+      if (config.monidApiKey) {
+        const details = await fetchVideoDetailsViaMonid(config.monidApiKey, lead.video_id);
+        if (details) {
+          videoTitle = details.title || videoTitle;
+          channelName = details.channelName || channelName;
+          channelHandle = details.channelHandle || channelHandle;
+          videoDescription = details.description || "";
+        }
+      }
+
+      if (transcript.status === "ok") {
+        if (!videoDescription && transcript.description) {
+          videoDescription = transcript.description;
+        }
+
+        // Handle legacy MMSS timestamps if needed
+        let startSec = lead.start_seconds;
+        let endSec = lead.end_seconds;
+        const realDur = transcript.estimatedDurationSeconds;
+        if (startSec >= realDur - 5 && startSec >= 100) {
+          const mmS = Math.floor(startSec / 100);
+          const ssS = startSec % 100;
+          const mmE = Math.floor(endSec / 100);
+          const ssE = endSec % 100;
+          if (ssS < 60 && ssE < 60 && mmS * 60 + ssS < realDur) {
+            startSec = mmS * 60 + ssS;
+            endSec = Math.min(realDur, mmE * 60 + ssE);
+          }
+        }
+
+        const excerpt = sliceFormattedTranscriptWindow(
+          transcript.formattedTranscript,
+          startSec,
+          endSec,
+        );
+
+        if (excerpt.trim().length > 30) {
+          const analyzer = new ViralMomentAnalyzer(config);
+          mainPost = await analyzer.generateVerbatimPostFromExcerpt({
+            leadTitle: lead.title,
+            videoTitle,
+            channelName: channelName || "YouTube",
+            excerptTranscript: excerpt,
+            startLabel: formatTimestampMMSS(startSec),
+            endLabel: formatTimestampMMSS(endSec),
+          });
+          await db.updateClipLeadCaption(lead.id, mainPost).catch(() => {});
+        }
+      } else {
+        // Fallback: let Gemini listen directly to the exact clip window on YouTube
+        const analyzer = new ViralMomentAnalyzer(config);
+        mainPost = await analyzer.generateVerbatimPostFromVideoUrl({
+          videoId: lead.video_id,
+          leadTitle: lead.title,
+          videoTitle,
+          channelName: channelName || "YouTube",
+          startLabel: formatTimestampMMSS(lead.start_seconds),
+          endLabel: formatTimestampMMSS(lead.end_seconds),
+        });
+        await db.updateClipLeadCaption(lead.id, mainPost).catch(() => {});
+      }
+
+      if (!replyCredit && (channelHandle || channelName)) {
+        replyCredit = buildRotatedReplyCredit({
+          channelHandle: channelHandle || channelName,
+          channelName: channelName || channelHandle,
+          videoDescription,
+        }).replyText;
+      }
+    }
+
+    // Pop up Message 1 (clean ready-to-copy Main Post) and Message 2 (ready-to-copy First Reply Credit)
+    if (mainPost) {
+      await sendTelegramText(config, mainPost);
+    }
+    if (replyCredit) {
+      await sleep(300);
+      await sendTelegramText(config, replyCredit);
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error(`[listener] Error getting quotes for Lead #${leadId}:`, msg);
+    await sendTelegramText(config, `❌ Could not build quotes for Lead #${leadId}:\n${msg.slice(0, 500)}`);
+  } finally {
+    activeJobs.delete(leadId);
+  }
 }
 
 async function handleClipAndOptionalPost(
@@ -232,6 +390,12 @@ async function handleCallbackQuery(
     return;
   }
 
+  if (action === "quotes") {
+    await answerTelegramCallback(config, query.id, `Loading verbatim quotes for Lead #${leadId}...`);
+    void handleGetQuotes(config, db, leadId, false);
+    return;
+  }
+
   if (action === "clip") {
     await answerTelegramCallback(config, query.id, `Clipping Lead #${leadId} at 1080p...`);
     void handleClipAndOptionalPost(config, db, {
@@ -277,8 +441,9 @@ async function handleTextCommand(
         "🤖 Clip Scout Bot — Telegram Controls",
         "",
         "Tap buttons on any alert card, or use commands:",
+        "/quotes <id> — Get exact verbatim long-form post + source credit reply",
+        "/clip <id> [startSec] [endSec] — Trim crisp 1080p MP4 (auto-cleans PC after delivery)",
         "/post <id> [startSec] [endSec] — Trim 1080p clip & post to X",
-        "/clip <id> [startSec] [endSec] — Trim crisp 1080p MP4 only (no X post)",
         "/caption <id> <new caption> — Edit a lead's X caption before posting",
         "/scan — Run an immediate YouTube watchlist scan now",
         "",
@@ -315,6 +480,17 @@ async function handleTextCommand(
       `✏️ Updated caption for Lead #${leadId}:\n\n${newCaption}`,
       message.message_id,
     );
+    return;
+  }
+
+  if (cmd === "/quotes") {
+    const leadId = rest[0] ? Number.parseInt(rest[0], 10) : Number.NaN;
+    if (!Number.isFinite(leadId)) {
+      await sendTelegramText(config, "Usage: /quotes <lead_id>");
+      return;
+    }
+    const force = rest.includes("--fresh");
+    void handleGetQuotes(config, db, leadId, force);
     return;
   }
 

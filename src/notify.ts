@@ -46,10 +46,13 @@ function buildLeadKeyboard(
     return {
       inline_keyboard: [
         [
-          { text: "✅ Post to X", callback_data: `post:${leadId}` },
           { text: "🎬 Clip 1080p", callback_data: `clip:${leadId}` },
+          { text: "📝 Get Quotes", callback_data: `quotes:${leadId}` },
         ],
-        [{ text: "❌ Skip", callback_data: `skip:${leadId}` }],
+        [
+          { text: "✅ Post to X", callback_data: `post:${leadId}` },
+          { text: "❌ Skip", callback_data: `skip:${leadId}` },
+        ],
       ],
     };
   }
@@ -58,8 +61,9 @@ function buildLeadKeyboard(
     inline_keyboard: [
       [
         { text: "🎬 Clip 1080p", callback_data: `clip:${leadId}` },
-        { text: "❌ Skip", callback_data: `skip:${leadId}` },
+        { text: "📝 Get Quotes", callback_data: `quotes:${leadId}` },
       ],
+      [{ text: "❌ Skip", callback_data: `skip:${leadId}` }],
     ],
   };
 }
@@ -113,8 +117,8 @@ function formatTelegramMarkdownV2(
 
   lines.push(
     "",
-    `*Main Post \\(Clean — No Credits/Links\\):*`,
-    escapeMarkdownV2(truncateText(moment.x_caption_draft, 1400)),
+    `*Main Post \\(Tap "Get Quotes" to Copy Clean\\):*`,
+    escapeMarkdownV2(truncateText(moment.x_caption_draft, 1800)),
   );
 
   if (firstReplyCredit) {
@@ -170,7 +174,7 @@ function formatPlainTextFallback(
     parts.push("", `Verbatim Quote:`, `"${moment.key_quote}"`);
   }
 
-  parts.push("", `Main Post (Clean — No Credits/Links):`, moment.x_caption_draft);
+  parts.push("", `Main Post (Tap "Get Quotes" to Copy Clean):`, moment.x_caption_draft);
 
   if (firstReplyCredit) {
     parts.push("", `First Reply Credit (Post 15-45s Later):`, firstReplyCredit);
