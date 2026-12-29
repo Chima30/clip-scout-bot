@@ -312,20 +312,35 @@ export async function clipYouTubeVideo(
   const finalMp4Path = path.join(config.clipsDir, `${baseName}.mp4`);
   const videoUrl = `https://www.youtube.com/watch?v=${req.videoId}`;
 
-  const buildYtDlpArgs = (cookieArgs: readonly string[], useSectionDownload: boolean): string[] => {
+  const buildYtDlpArgs = (
+    cookieArgs: readonly string[],
+    useSectionDownload: boolean,
+    extraOptions?: { playerClient?: string; allowHls?: boolean },
+  ): string[] => {
+    const formatSelector = extraOptions?.allowHls
+      ? "bv*[width<=1920][height<=1920]+ba/best[width<=1920][height<=1920]"
+      : "bv*[protocol=https][width<=1920][height<=1920]+ba[protocol=https]/bv*[protocol^=http][protocol!*=m3u8][width<=1920][height<=1920]+ba[protocol^=http][protocol!*=m3u8]/best[width<=1920][height<=1920]";
+
+    const sortOrder = extraOptions?.allowHls
+      ? "res:1080,vbr,fps,codec:h264:vp9:av01"
+      : "proto:https,res:1080,vbr,fps,codec:h264:vp9:av01";
+
     const args: string[] = [
       "--no-playlist",
       "--no-warnings",
-      // Highest-bitrate direct HTTPS 1080p video + audio (excludes HLS/m3u8 streams that fail in ffmpeg --download-sections)
       "-f",
-      "bv*[protocol=https][width<=1920][height<=1920]+ba[protocol=https]/bv*[protocol^=http][protocol!*=m3u8][width<=1920][height<=1920]+ba[protocol^=http][protocol!*=m3u8]/best[width<=1920][height<=1920]",
+      formatSelector,
       "-S",
-      "proto:https,res:1080,vbr,fps,codec:h264:vp9:av01",
+      sortOrder,
       "--merge-output-format",
       "mkv",
       "-o",
       rawTemplate,
     ];
+
+    if (extraOptions?.playerClient) {
+      args.push("--extractor-args", `youtube:player_client=${extraOptions.playerClient}`);
+    }
 
     if (useSectionDownload) {
       args.push("--download-sections", `*${startSeconds}-${endSeconds}`, "--force-keyframes-at-cuts");
@@ -354,7 +369,16 @@ export async function clipYouTubeVideo(
       ? defaultCookiesPath
       : null;
 
+  const cleanPartialRaw = async (): Promise<void> => {
+    for (const stale of readdirSync(config.clipsDir).filter((f) =>
+      f.startsWith(`${baseName}.raw.`),
+    )) {
+      await unlink(path.join(config.clipsDir, stale)).catch(() => {});
+    }
+  };
+
   const attemptDownload = async (useSectionDownload: boolean): Promise<ExecResult> => {
+    // Tier 1: Try cookies.txt (or browser cookies) if configured for YouTube Premium 1080p Enhanced Bitrate
     if (cookiesFilePath && existsSync(cookiesFilePath)) {
       console.log(`[clipper] Downloading 1080p using cookies file (${cookiesFilePath})...`);
       const res = await runProcess(
@@ -365,43 +389,25 @@ export async function clipYouTubeVideo(
         usedPremiumCookies = true;
         return res;
       }
-      cookieFallbackNote = "cookies.txt download failed; fell back to standard 1080p";
-      console.warn(`[clipper] ${cookieFallbackNote}. Retrying without cookies...`);
-      return runProcess(ytDlpBin, buildYtDlpArgs([], useSectionDownload));
+      await cleanPartialRaw();
+      console.warn(
+        `[clipper] cookies.txt attempt failed — switching to bot-gate-free web_embedded 1080p...`,
+      );
     }
 
-    if (config.ytDlpCookiesBrowser) {
-      console.log(
-        `[clipper] Downloading 1080p using ${config.ytDlpCookiesBrowser} Premium session...`,
-      );
-      const res = await runProcess(
-        ytDlpBin,
-        buildYtDlpArgs(["--cookies-from-browser", config.ytDlpCookiesBrowser], useSectionDownload),
-      );
-      if (res.code === 0) {
-        usedPremiumCookies = true;
-        return res;
-      }
-
-      const errText = `${res.stderr}\n${res.stdout}`.toLowerCase();
-      const isCookieLock =
-        errText.includes("could not copy") ||
-        errText.includes("dpapi") ||
-        errText.includes("decrypt") ||
-        errText.includes("cookie") ||
-        errText.includes("database is locked") ||
-        errText.includes("permission denied");
-
-      if (isCookieLock) {
-        cookieFallbackNote =
-          "Chrome locked its cookie DB while open (used standard 1080p; close Chrome or export cookies.txt for 1080p Enhanced Bitrate)";
-        console.warn(`[clipper] ${cookieFallbackNote}`);
-        return runProcess(ytDlpBin, buildYtDlpArgs([], useSectionDownload));
-      }
-      return res;
+    // Tier 2: web_embedded client (bypasses YouTube "Sign in to confirm you're not a bot" at true 1920x1080!)
+    console.log(`[clipper] Downloading 1080p via web_embedded client (${startSeconds}s-${endSeconds}s)...`);
+    const embeddedRes = await runProcess(
+      ytDlpBin,
+      buildYtDlpArgs([], useSectionDownload, { playerClient: "web_embedded", allowHls: true }),
+    );
+    if (embeddedRes.code === 0) {
+      return embeddedRes;
     }
+    await cleanPartialRaw();
 
-    console.log(`[clipper] Downloading crisp 1080p (${startSeconds}s-${endSeconds}s)...`);
+    // Tier 3: Standard unauthenticated direct HTTPS fallback (for embed-restricted videos)
+    console.warn(`[clipper] web_embedded failed — retrying standard 1080p client...`);
     return runProcess(ytDlpBin, buildYtDlpArgs([], useSectionDownload));
   };
 
@@ -415,12 +421,7 @@ export async function clipYouTubeVideo(
     console.warn(
       `[clipper] Remote section seek failed — falling back to full download + local ffmpeg trim (${startSeconds}s-${endSeconds}s)...`,
     );
-    // Clean any partial raw file from the failed attempt
-    for (const stale of readdirSync(config.clipsDir).filter((f) =>
-      f.startsWith(`${baseName}.raw.`),
-    )) {
-      await unlink(path.join(config.clipsDir, stale)).catch(() => {});
-    }
+    await cleanPartialRaw();
     dlResult = await attemptDownload(false);
     if (dlResult.code === 0) {
       downloadedFullVideo = true;
